@@ -1,0 +1,9 @@
+build/
+*.vpk
+*.velf
+*.self
+.DS_Store
+__pycache__/
+testslot.*
+result.csv
+vaulttest.bin*

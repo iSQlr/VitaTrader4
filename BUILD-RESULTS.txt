@@ -1,0 +1,16 @@
+VitaTrader4 0.4 build results, 2026-12-17 (macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
+
+Host tests (clang++ -std=c++17 -Wall -Wextra -Werror, AddressSanitizer + UBSan):
+test PASS
+controls PASS (includes drawing all 12 studies on all 9 periods)
+regression PASS
+studytest PASS
+net PASS
+vault and reconnect PASS
+session, WSS and TLS fixture: not run on this host (needs Python websockets and GNU timeout)
+
+Vita cross-build:
+[100%] Built target VitaTrader4.vpk-vpk
+No errors detected in compressed data of VitaTrader4.vpk (6 files, eboot.bin 2,338,156 bytes)
+
+Not yet done: launch, rendering, Wi-Fi, vault unlock time and input on physical hardware.
