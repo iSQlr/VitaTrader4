@@ -10,9 +10,9 @@ add_executable(vt4 main.cpp)
 target_link_options(vt4 PRIVATE -Wl,-z,noexecstack)
 target_compile_features(vt4 PRIVATE cxx_std_17)
 target_compile_options(vt4 PRIVATE -O2 -Wall -Wextra -Werror)
-target_link_libraries(vt4 -Wl,--whole-archive VitaMT4Engine -Wl,--no-whole-archive vita2d png jpeg z m SceDisplay_stub SceGxm_stub SceSysmodule_stub SceCtrl_stub SceTouch_stub SceIofilemgr_stub ScePgf_stub ScePvf_stub SceCommonDialog_stub SceAppMgr_stub SceLibKernel_stub)
+target_link_libraries(vt4 -Wl,--whole-archive VitaMT4Engine -Wl,--no-whole-archive vita2d png jpeg z m SceDisplay_stub SceGxm_stub SceSysmodule_stub SceCtrl_stub SceTouch_stub SceIofilemgr_stub ScePgf_stub ScePvf_stub SceCommonDialog_stub SceAppMgr_stub SceNotificationUtil_stub SceLibKernel_stub)
 vita_create_self(vt4.self vt4)
-vita_create_vpk(VitaTrader4.vpk VTRD00001 vt4.self VERSION 00.40 NAME "VT4 Practice"
+vita_create_vpk(VitaTrader4.vpk VTRD00001 vt4.self VERSION 00.50 NAME "VT4 Practice"
  FILE sce_sys/icon0.png sce_sys/icon0.png
  FILE sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
  FILE sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png

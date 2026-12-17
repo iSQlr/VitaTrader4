@@ -6,8 +6,12 @@
 namespace storage {
 constexpr int maxIndicator = 11; // last index in analysis.hpp studies[]
 struct Settings {
+  int sym, frame, zoom, style, indicator, contrast;
+};
+struct SettingsV3 {
   int sym, frame, zoom, style, indicator;
 };
+constexpr unsigned magicV3 = 0x56543403, magicV4 = 0x56543404;
 inline const char *reasons[] = {"SL",  "TP",    "Manual",  "Cancel",  "Margin",
                                 "All", "Trail", "Expired", "StopOut", "Other"};
 struct DiskFill {
@@ -25,6 +29,17 @@ struct DiskBook {
 struct Snapshot {
   unsigned magic, seq;
   Settings prefs;
+  Mark marks[symbolCount][9][maxMarks];
+  int t, account, nextId;
+  unsigned seeds[symbolCount];
+  int prices[symbolCount], counts[symbolCount][9];
+  Bar bars[symbolCount][9][512];
+  DiskBook books[2];
+};
+// Version 0.3/0.4 layout: three symbols, one drawing per chart.
+struct SnapshotV3 {
+  unsigned magic, seq;
+  SettingsV3 prefs;
   Mark marks[3][9];
   int t, account, nextId;
   unsigned seeds[3];
@@ -33,35 +48,81 @@ struct Snapshot {
   DiskBook books[2];
 };
 inline Snapshot data;
+inline SnapshotV3 old;
 inline unsigned seq = 0;
-inline unsigned checksum() {
+template <class T> unsigned checksum(const T &v) {
   unsigned h = 2166136261u;
-  auto *p = reinterpret_cast<const unsigned char *>(&data);
-  for (size_t i = 0; i < sizeof data; i++)
+  auto *p = reinterpret_cast<const unsigned char *>(&v);
+  for (size_t i = 0; i < sizeof v; i++)
     h = (h ^ p[i]) * 16777619u;
   return h;
 }
+inline unsigned checksum() { return checksum(data); }
+template <class T> bool readExact(const char *path, T &v) {
+  auto *f = fopen(path, "rb");
+  if (!f)
+    return false;
+  unsigned crc;
+  bool ok = fread(&v, sizeof v, 1, f) == 1 && fread(&crc, sizeof crc, 1, f) == 1 &&
+            fgetc(f) == EOF && checksum(v) == crc;
+  fclose(f);
+  return ok;
+}
+// Fills `data` from a version 3 save. New symbols start from fresh history.
+inline void upgrade() {
+  Engine fresh;
+  data = {};
+  data.magic = magicV4;
+  data.seq = old.seq;
+  auto &p = old.prefs;
+  data.prefs = {p.sym, p.frame, p.zoom, p.style, p.indicator, 0};
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 9; j++)
+      data.marks[i][j][0] = old.marks[i][j];
+  data.t = old.t;
+  data.account = old.account;
+  data.nextId = old.nextId;
+  for (int i = 0; i < symbolCount; i++) {
+    bool had = i < 3;
+    data.seeds[i] = had ? old.seeds[i] : fresh.market[i].seed;
+    data.prices[i] = had ? old.prices[i] : fresh.market[i].bid;
+    for (int j = 0; j < 9; j++) {
+      int n = had ? old.counts[i][j] : 1;
+      data.counts[i][j] = n;
+      if (had)
+        copy(old.bars[i][j], old.bars[i][j] + n, data.bars[i][j]);
+      else
+        data.bars[i][j][0] = {data.prices[i], data.prices[i], data.prices[i],
+                              data.prices[i]};
+    }
+  }
+  memcpy(data.books, old.books, sizeof data.books);
+}
 inline bool valid(Order o) {
-  return o.symbol >= 0 && o.symbol < 3 && o.type >= 0 && o.type < 6 &&
+  return o.symbol >= 0 && o.symbol < symbolCount && o.type >= 0 && o.type < 6 &&
          o.size > 0 && o.size <= 100 && o.entry > 0 && o.entry < 220000 &&
          o.sl >= 0 && o.sl <= 5000 && o.tp >= 0 && o.tp <= 5000 && o.id > 0 &&
          o.id < data.nextId;
 }
 inline bool readSlot(const char *path) {
-  auto *f = fopen(path, "rb");
-  if (!f)
-    return false;
-  unsigned crc;
-  bool ok = fread(&data, sizeof data, 1, f) == 1 &&
-            fread(&crc, sizeof crc, 1, f) == 1 && checksum() == crc;
-  fclose(f);
+  bool ok = readExact(path, data) && data.magic == magicV4;
+  if (!ok && readExact(path, old) && old.magic == magicV3) {
+    upgrade();
+    ok = true;
+  }
   auto p = data.prefs;
-  if (!ok || data.magic != 0x56543403 || data.t < 1 || data.t > 1500000000 ||
+  if (!ok || data.t < 1 || data.t > 1500000000 ||
       data.account < 0 || data.account > 1 || data.nextId < 1 ||
-      data.nextId > 1000000000 || p.sym < 0 || p.sym > 2 || p.frame < 0 ||
-      p.frame > 8 || p.zoom < 24 || p.zoom > 96 || p.style < 0 || p.style > 2 ||
-      p.indicator < 0 || p.indicator > maxIndicator)
+      data.nextId > 1000000000 || p.sym < 0 || p.sym >= symbolCount ||
+      p.frame < 0 || p.frame > 8 || p.zoom < 24 || p.zoom > 96 || p.style < 0 ||
+      p.style > 2 || p.indicator < 0 || p.indicator > maxIndicator ||
+      p.contrast < 0 || p.contrast > 1)
     return false;
+  for (auto &per : data.marks)
+    for (auto &list : per)
+      for (auto &m : list)
+        if (m.tool < 0 || m.tool > 6)
+          return false;
   for (auto &b : data.books) {
     if (b.n < 0 || b.n > 32 || b.h < 0 || b.h > 100 ||
         b.balance > 1000000000000LL || b.balance < -1000000000000LL)
@@ -74,7 +135,7 @@ inline bool readSlot(const char *path) {
           b.history[j].reason >= 10)
         return false;
   }
-  for (int i = 0; i < 3; i++)
+  for (int i = 0; i < symbolCount; i++)
     for (int j = 0; j < 9; j++) {
       int n = data.counts[i][j];
       if (n < 1 || n > 512 || data.bars[i][j][n - 1].c != data.prices[i])
@@ -89,14 +150,14 @@ inline bool readSlot(const char *path) {
   return true;
 }
 inline bool save(const string &base, const Engine &e, Settings prefs) {
-  data.magic = 0x56543403;
+  data.magic = magicV4;
   data.seq = seq + 1;
   data.prefs = prefs;
   memcpy(data.marks, e.marks, sizeof data.marks);
   data.account = e.account;
   data.t = e.t;
   data.nextId = e.nextId;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < symbolCount; i++) {
     auto &m = e.market[i];
     data.seeds[i] = m.seed;
     data.prices[i] = m.bid;
@@ -148,7 +209,7 @@ inline bool load(const string &base, Engine &e, Settings &p) {
   e.t = data.t;
   e.account = data.account;
   e.nextId = data.nextId;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < symbolCount; i++) {
     auto &m = e.market[i];
     m.seed = data.seeds[i];
     m.bid = data.prices[i];

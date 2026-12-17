@@ -8,15 +8,35 @@
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/notificationutil.h>
+#include <psp2/sysmodule.h>
 #include <psp2/touch.h>
 #include <vita2d.h>
 #endif
 #include <cstdarg>
 #include <cstdio>
 using Color = unsigned;
-constexpr Color white = 0xfff3ebe2, teal = 0xffbade35, red = 0xff8071ff,
-                gold = 0xff50c8ff, muted = 0xffbea591, navy = 0xff26160b,
-                panel = 0xff40281a, focus = 0xff59412a;
+// Colours are ABGR. teal marks rising prices and red falling ones; the
+// high-contrast theme swaps them for blue and orange, which stay distinct
+// with red-green colour blindness, on a black background.
+struct Theme {
+  Color white, teal, red, gold, muted, navy, panel, focus;
+};
+constexpr Theme themes[] = {
+    {0xfff3ebe2, 0xffbade35, 0xff8071ff, 0xff50c8ff, 0xffbea591, 0xff26160b,
+     0xff40281a, 0xff59412a},
+    {0xffffffff, 0xffffa040, 0xff0090ff, 0xff00ffff, 0xffd0d0d0, 0xff000000,
+     0xff303030, 0xff806020}};
+Color white, teal, red, gold, muted, navy, panel, focus;
+int contrast = 0;
+void applyTheme() {
+  auto &t = themes[contrast];
+  white = t.white, teal = t.teal, red = t.red, gold = t.gold, muted = t.muted,
+  navy = t.navy, panel = t.panel, focus = t.focus;
+#ifndef HOST_TEST
+  vita2d_set_clear_color(navy);
+#endif
+}
 vita2d_pgf *font;
 static_assert(studyCount - 1 == storage::maxIndicator, "update storage");
 char netStatus[80] = "Network not started";
@@ -45,9 +65,11 @@ bool drawing = false;
 int tool = 1, cx = 400, cy = 100, anchor = -1, anchorP = 0, price = 0,
     barNo = 0;
 bool bulk = false, saveError = false, summary = false;
+int selected = -1, scope = 0; // drawing being edited; bulk close scope
 const char *basePath = "ux0:data/VTRD00001/practice";
 bool checkpoint() {
-  saveError = !storage::save(basePath, e, {sym, frame, zoom, style, indicator});
+  saveError =
+      !storage::save(basePath, e, {sym, frame, zoom, style, indicator, contrast});
   return !saveError;
 }
 void go(int p) {
@@ -101,9 +123,14 @@ void chart() {
         vita2d_draw_line(x - dx, y(v[i - 1].c), x, y(b.c), teal);
     } else {
       box(x, y(b.h), 1, max(1.f, y(b.l) - y(b.h)), c);
-      if (style == 0)
-        box(x - dx * .32f, y(max(b.o, b.c)), dx * .64f,
-            max(1.f, abs(y(b.o) - y(b.c))), c);
+      float top = y(max(b.o, b.c)), h = max(1.f, abs(y(b.o) - y(b.c)));
+      if (style == 0 && contrast && b.c < b.o) { // hollow falling candles
+        box(x - dx * .32f, top, dx * .64f, 1, c);
+        box(x - dx * .32f, top + h - 1, dx * .64f, 1, c);
+        box(x - dx * .32f, top, 1, h, c);
+        box(x + dx * .32f - 1, top, 1, h, c);
+      } else if (style == 0)
+        box(x - dx * .32f, top, dx * .64f, h, c);
       else {
         box(x - dx * .3f, y(b.o), dx * .3f, 2, c);
         box(x, y(b.c), dx * .3f, 2, c);
@@ -190,45 +217,58 @@ void chart() {
                          "Rectangle", "Fib",   "Alert"};
   int height = pane ? 188 : 268;
   int first = (e.t - 1) / frames[frame] - int(v.size()) + 1 + start;
-  auto mark = e.marks[sym][frame];
+  auto &list = e.marks[sym][frame];
+  int placing = selected >= 0 ? list[selected].tool : tool;
   if (drawing) {
     cy = clamp(cy, 0, height);
     price = hi - int(double(cy) * (hi - lo) / height);
     barNo = first + min(count - 1, int(cx / dx));
     box(26 + cx, 152, 1, height, white);
     box(26, 152 + cy, 800, 1, white);
-    if (anchor >= 0)
-      mark = {tool, anchor, barNo, anchorP, price};
-    label(28, 466, teal,
-          "%s  %.5f    X %s    Triangle tool    Square clear    Circle back",
-          tools[tool], price / 1e5, anchor >= 0 ? "finish" : "place");
+    char help[120];
+    if (selected >= 0)
+      snprintf(help, sizeof help,
+               "Editing %s %d   X %s   Triangle delete   Square next   Circle",
+               tools[placing], selected + 1, anchor >= 0 ? "finish" : "redraw");
+    else
+      snprintf(help, sizeof help,
+               "%s %.5f   X %s   Triangle tool   Square select   Circle back",
+               tools[tool], price / 1e5, anchor >= 0 ? "finish" : "place");
+    label(28, 466, *notice ? gold : teal, "%s", *notice ? notice : help);
   }
-  if (mark.tool) {
+  auto draw = [&](const Mark &mark, Color c) {
     float x1 = 26 + (mark.a - first + .5f) * dx,
           x2 = 26 + (mark.b - first + .5f) * dx;
     auto hor = [&](double p) {
       if (p >= lo && p <= hi)
-        box(26, y(p), 800, 1, gold);
+        box(26, y(p), 800, 1, c);
     };
     if (mark.tool == 1 || mark.tool == 6)
       hor(mark.p);
+    if (mark.tool == 6 && mark.p >= lo && mark.p <= hi)
+      label(30, int(y(mark.p)) - 4, c, "ALERT");
     if (mark.tool == 2 && x1 >= 26 && x1 <= 826)
-      box(x1, 152, 1, height, gold);
+      box(x1, 152, 1, height, c);
     if (mark.tool == 5)
       for (double f : {0., .236, .382, .5, .618, .786, 1., 1.618})
         hor(mark.p + (mark.q - mark.p) * f);
     if (x1 >= 26 && x1 <= 826 && x2 >= 26 && x2 <= 826) {
       float y1 = y(clamp(mark.p, lo, hi)), y2 = y(clamp(mark.q, lo, hi));
       if (mark.tool == 3)
-        vita2d_draw_line(x1, y1, x2, y2, gold);
+        vita2d_draw_line(x1, y1, x2, y2, c);
       if (mark.tool == 4) {
-        box(min(x1, x2), y1, abs(x1 - x2), 1, gold);
-        box(min(x1, x2), y2, abs(x1 - x2), 1, gold);
-        box(x1, min(y1, y2), 1, abs(y1 - y2), gold);
-        box(x2, min(y1, y2), 1, abs(y1 - y2), gold);
+        box(min(x1, x2), y1, abs(x1 - x2), 1, c);
+        box(min(x1, x2), y2, abs(x1 - x2), 1, c);
+        box(x1, min(y1, y2), 1, abs(y1 - y2), c);
+        box(x2, min(y1, y2), 1, abs(y1 - y2), c);
       }
     }
-  }
+  };
+  for (int k = 0; k < maxMarks; k++)
+    if (list[k].tool && !(drawing && k == selected && anchor >= 0))
+      draw(list[k], drawing && k == selected ? white : gold);
+  if (drawing && anchor >= 0)
+    draw({placing, anchor, barNo, anchorP, price}, white);
   if (!drawing)
     label(
         28, 466, muted,
@@ -248,9 +288,17 @@ void screen() {
     label(35 + j * 154, 79, page == j ? teal : white, "%s", tabs[j]);
   }
   if (bulk) {
-    label(50, 230, gold,
-          "Close every practice position and cancel all pending orders?");
-    label(50, 290, white, "X   Confirm      Circle   Back");
+    const char *scopes[] = {
+        "Close every position and cancel all pending orders",
+        "Close all profitable positions",
+        "Close all losing positions",
+        "Close and cancel everything on the selected order's symbol"};
+    label(50, 200, muted, "Bulk close in practice account %d", e.account + 1);
+    for (int i = 0; i < 4; i++) {
+      box(40, 222 + i * 44, 860, 38, i == scope ? focus : panel);
+      label(56, 248 + i * 44, i == scope ? gold : white, "%s", scopes[i]);
+    }
+    label(50, 430, white, "Up / Down   Choose      X   Confirm      Circle   Back");
     return;
   }
   if (summary) {
@@ -288,10 +336,10 @@ void screen() {
     label(310, 145, muted, "Bid");
     label(510, 145, muted, "Ask");
     label(710, 145, muted, "Spread (pts)");
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < symbolCount; i++) {
       auto &m = e.market[i];
-      int y = 199 + i * 63;
-      box(24, y - 36, 905, 54, i == sym ? focus : panel);
+      int y = 182 + i * 34;
+      box(24, y - 24, 905, 30, i == sym ? focus : panel);
       label(38, y, white, "%s", names[i]);
       label(310, y, teal, "%.5f", m.bid / 1e5);
       label(510, y, red, "%.5f", m.ask() / 1e5);
@@ -299,10 +347,10 @@ void screen() {
     }
     if (e.used(b)) {
       double ratio = 100. * e.equity(b) / e.used(b);
-      label(30, 366, ratio < 100 ? red : teal, "Margin level %.1f%%     %s",
+      label(30, 398, ratio < 100 ? red : teal, "Margin level %.1f%%     %s",
             ratio, ratio < 100 ? "Margin warning" : "");
     }
-    label(30, 398, white,
+    label(30, 430, white,
           "Balance   %.2f       Margin   %.2f       Free   %.2f",
           b.balance / 100., e.used(b) / 100., (e.equity(b) - e.used(b)) / 100.);
     label(30, 466, muted,
@@ -320,8 +368,8 @@ void screen() {
                             "Take profit (points)", "Submit practice order"};
     const char *edits[] = {"Stop loss (points)", "Take profit (points)",
                            "Save levels", "Close volume (lots)",
-                           "Close / cancel order"};
-    for (int i = 0; i < (manage ? 5 : 6); i++) {
+                           "Close / cancel order", "Reverse position"};
+    for (int i = 0; i < 6; i++) {
       int y = 181 + i * 44;
       box(28, y - 28, 885, 38, field == i ? focus : panel);
       label(44, y, white, "%s", manage ? edits[i] : fields[i]);
@@ -345,7 +393,7 @@ void screen() {
             "Square Trail %d pts   Triangle Expiry %d min   Risk $%.2f   R:R "
             "%.2f",
             draft.trail, draft.pending() ? draft.expiry : 0,
-            draft.sl * draft.size / 100.,
+            e.toUsd(draft.symbol, 1LL * draft.sl * draft.size) / 100.,
             draft.sl ? double(draft.tp) / draft.sl : 0.);
     }
     label(28, 460, gold, "%s",
@@ -380,9 +428,12 @@ void screen() {
             : o.pending() ? "Queued"
                           : "Open");
     }
-    label(30, 460, muted, "Up / Down   Browse     %d / %d      %s",
-          n ? row + 1 : 0, n,
-          hist ? "Triangle   Report" : "X   Manage    Triangle   Close all");
+    if (*notice && !hist)
+      label(30, 460, gold, "%s", notice);
+    else
+      label(30, 460, muted, "Up / Down   Browse     %d / %d      %s",
+            n ? row + 1 : 0, n,
+            hist ? "Triangle   Report" : "X   Manage    Triangle   Bulk close");
   } else {
     for (int i = 0; i < 2; i++) {
       auto &a = e.books[i];
@@ -391,8 +442,10 @@ void screen() {
             "Practice %d      Balance $%.2f       Equity $%.2f       Orders %d",
             i + 1, a.balance / 100., e.equity(a) / 100., int(a.orders.size()));
     }
-    label(30, 320, gold,
+    label(30, 300, gold,
           "X   Switch practice accounts. Autosaves every 60 updates.");
+    label(30, 334, gold, "Square   High-contrast theme: %s",
+          contrast ? "On" : "Off");
     label(30, 367, white,
           "Simulated USD accounts   /   1:100 leverage   /   Fixed spreads");
     label(30, 415, muted,
@@ -407,6 +460,37 @@ void screen() {
   else
     label(701, 525, gold, saveError ? "SAVE FAILED" : "OFFLINE ONLY");
 }
+// Fires price alerts whose level the latest M1 bar touched. Each alert fires
+// once and is then removed. Returns the last symbol that fired, or -1.
+int checkAlerts() {
+  int fired = -1;
+  for (int j = 0; j < symbolCount; j++) {
+    auto b = e.market[j].candles[0].back();
+    for (auto &list : e.marks[j])
+      for (auto &m : list)
+        if (m.tool == 6 && m.p >= b.l && m.p <= b.h) {
+          alert = fired = j;
+          m = {};
+        }
+  }
+  return fired;
+}
+// Also raises a system notification so the alert is seen outside the app.
+void notify(int symbol) {
+#ifdef HOST_TEST
+  (void)symbol;
+#else
+  char text[64];
+  snprintf(text, sizeof text, "VitaTrader4 practice alert: %s at %.5f",
+           names[symbol], e.market[symbol].bid / 1e5);
+  SceWChar16 wide[64];
+  int i = 0;
+  for (; text[i] && i < 63; i++)
+    wide[i] = SceWChar16(text[i]);
+  wide[i] = 0;
+  sceNotificationUtilSendNotification(wide);
+#endif
+}
 void input(unsigned key) {
   if (key)
     alert = -1;
@@ -415,8 +499,11 @@ void input(unsigned key) {
   int dy = !!(key & SCE_CTRL_DOWN) - !!(key & SCE_CTRL_UP);
   bool x = key & SCE_CTRL_CROSS;
   if (bulk) {
-    if (x)
-      e.closeAll();
+    scope = clamp(scope + dy, 0, 3);
+    if (x) {
+      int symbol = row < int(b.orders.size()) ? b.orders[row].symbol : -1;
+      e.closeWhere(Engine::Scope(scope), symbol);
+    }
     if (x || (key & SCE_CTRL_CIRCLE))
       go(3);
     return;
@@ -434,28 +521,46 @@ void input(unsigned key) {
     return;
   }
   if (drawing) {
+    if (key)
+      notice = "";
     cx = clamp(cx + dx * 6, 0, 799);
     cy = clamp(cy + dy * 2, 0, 268);
-    if (key & SCE_CTRL_TRIANGLE) {
-      tool = tool % 6 + 1;
+    auto &list = e.marks[sym][frame];
+    if (key & SCE_CTRL_SQUARE) { // select the next drawing, then none
       anchor = -1;
+      int k = selected + 1;
+      while (k < maxMarks && !list[k].tool)
+        k++;
+      selected = k < maxMarks ? k : -1;
     }
-    if (key & SCE_CTRL_SQUARE) {
-      e.marks[sym][frame] = {};
+    if (key & SCE_CTRL_TRIANGLE) {
       anchor = -1;
+      if (selected >= 0) {
+        list[selected] = {};
+        selected = -1;
+      } else
+        tool = tool % 6 + 1;
     }
     if (key & (SCE_CTRL_CIRCLE | SCE_CTRL_SELECT)) {
       drawing = false;
       anchor = -1;
+      selected = -1;
     } else if (x) {
-      if (tool >= 3 && tool <= 5 && anchor < 0) {
+      int t = selected >= 0 ? list[selected].tool : tool;
+      int slot = selected;
+      for (int k = 0; slot < 0 && k < maxMarks; k++)
+        if (!list[k].tool)
+          slot = k;
+      if (slot < 0)
+        notice = "8 drawings per chart. Square selects one to delete.";
+      else if (t >= 3 && t <= 5 && anchor < 0) {
         anchor = barNo;
         anchorP = price;
       } else {
-        e.marks[sym][frame] = {tool, anchor < 0 ? barNo : anchor, barNo,
-                               anchor < 0 ? price : anchorP, price};
-        drawing = false;
+        list[slot] = {t, anchor < 0 ? barNo : anchor, barNo,
+                      anchor < 0 ? price : anchorP, price};
         anchor = -1;
+        selected = -1;
       }
     }
     return;
@@ -478,6 +583,11 @@ void input(unsigned key) {
       }
       if (field == 4)
         e.close(b, row, qty, draft.pending() ? "Cancel" : "Manual");
+      if (field == 5 && e.reverse(row) == 2) {
+        go(3);
+        notice = "Closed, but the reverse order was rejected for margin";
+        return;
+      }
     } else if (!e.place(draft)) {
       notice = "Check margin, volume, levels or 32 order limit";
       return;
@@ -502,7 +612,7 @@ void input(unsigned key) {
   }
   if (page == 0) {
     if (dy) {
-      sym = (sym + dy + 3) % 3;
+      sym = (sym + dy + symbolCount) % symbolCount;
       offset = 0;
     }
     if (x)
@@ -533,12 +643,12 @@ void input(unsigned key) {
     }
     if (dx || dy)
       notice = "";
-    int n = manage ? 5 : 6;
+    int n = 6;
     field = (field + dy + n) % n;
     if (manage) {
       if (field == 3 && !draft.pending())
         qty = clamp(qty + dx, 1, draft.size);
-      if (x && (field == 2 || field == 4))
+      if (x && (field == 2 || field == 4 || (field == 5 && !draft.pending())))
         confirm = true;
     } else {
       if (field == 0)
@@ -557,8 +667,10 @@ void input(unsigned key) {
     }
   } else if (page == 3 || page == 4) {
     if (key & SCE_CTRL_TRIANGLE) {
-      if (page == 3 && !b.orders.empty())
+      if (page == 3 && !b.orders.empty()) {
         bulk = true;
+        scope = 0;
+      }
       if (page == 4)
         summary = true;
       return;
@@ -574,6 +686,10 @@ void input(unsigned key) {
     }
   } else if (x)
     e.account = 1 - e.account;
+  else if (key & SCE_CTRL_SQUARE) {
+    contrast = 1 - contrast;
+    applyTheme();
+  }
 }
 #ifndef HOST_TEST
 int main() {
@@ -583,8 +699,9 @@ int main() {
     vita2d_fini();
     return 1;
   }
-  vita2d_set_clear_color(navy);
+  applyTheme();
   sceIoMkdir("ux0:data/VTRD00001", 0777);
+  sceSysmoduleLoadModule(SCE_SYSMODULE_NOTIFICATION_UTIL);
   sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
   sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,
                            SCE_TOUCH_SAMPLING_STATE_START);
@@ -599,6 +716,8 @@ int main() {
     zoom = prefs.zoom;
     style = prefs.style;
     indicator = prefs.indicator;
+    contrast = prefs.contrast;
+    applyTheme();
   } else
     for (int j = 0; j < 345600; j++)
       e.advance();
@@ -628,8 +747,8 @@ int main() {
         go((tx - 20) / 154);
         draft = Order{};
         draft.symbol = sym;
-      } else if (page == 0 && lastX < 0 && ty >= 163 && ty < 352) {
-        sym = (ty - 163) / 63;
+      } else if (page == 0 && lastX < 0 && ty >= 158 && ty < 158 + 34 * symbolCount) {
+        sym = (ty - 158) / 34;
         offset = 0;
         go(1);
       } else if (page == 1 && ty > 135) {
@@ -681,14 +800,9 @@ int main() {
     if (!quitting && !drawing && !bulk && !summary && !paused && page != 2 &&
         !manage && ++timer >= 60) {
       e.advance();
-      for (int j = 0; j < 3; j++) {
-        auto b = e.market[j].candles[0].back();
-        for (auto &m : e.marks[j])
-          if (m.tool == 6 && m.p >= b.l && m.p <= b.h) {
-            alert = j;
-            m = {};
-          }
-      }
+      int hit = checkAlerts();
+      if (hit >= 0)
+        notify(hit);
       if (e.t % 60 == 0)
         checkpoint();
       timer = 0;

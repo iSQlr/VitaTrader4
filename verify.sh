@@ -2,7 +2,7 @@
 set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for t in test controls regression studytest; do
+for t in test controls regression studytest features; do
  g++ -O1 -Wall -Wextra -Werror -std=c++17 -D_GLIBCXX_ASSERTIONS -fsanitize=address,undefined -no-pie "$t.cpp" VitaMT4Engine/session.cpp -o "$work/$t"
  (cd "$work" && ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "./$t")
  echo "$t PASS"

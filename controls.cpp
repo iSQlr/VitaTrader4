@@ -3,6 +3,7 @@
 #include <cassert>
 #include <random>
 int main() {
+  applyTheme();
   for (int i = 0; i < 345600; i++)
     e.advance();
   input(SCE_CTRL_SQUARE);
@@ -27,7 +28,7 @@ int main() {
       input(0);
     }
     screen();
-    assert(page >= 0 && page < 6 && sym >= 0 && sym < 3);
+    assert(page >= 0 && page < 6 && sym >= 0 && sym < symbolCount);
   }
   // Draw every study on every period, at both ends of the history.
   go(1);
@@ -40,4 +41,64 @@ int main() {
         input(SCE_CTRL_TRIANGLE);
         assert(indicator == (k + 1) % studyCount);
       }
+  // Drawings: place several, select, redraw and delete.
+  go(1);
+  tool = 1;
+  selected = anchor = -1;
+  frame = 1;
+  offset = 0;
+  auto &list = e.marks[sym][frame];
+  for (auto &m : list)
+    m = {};
+  input(SCE_CTRL_SELECT);
+  assert(drawing && tool == 1);
+  for (int k = 0; k < maxMarks; k++) {
+    input(SCE_CTRL_DOWN);
+    input(SCE_CTRL_CROSS); // horizontal level, one point
+    assert(list[k].tool == 1 && drawing);
+  }
+  input(SCE_CTRL_CROSS);
+  assert(*notice); // full
+  screen();
+  input(SCE_CTRL_SQUARE);
+  input(SCE_CTRL_SQUARE);
+  assert(selected == 1);
+  input(SCE_CTRL_TRIANGLE);
+  assert(!list[1].tool && selected == -1);
+  input(SCE_CTRL_TRIANGLE); // tool -> vertical
+  input(SCE_CTRL_TRIANGLE); // tool -> trend (two points)
+  assert(tool == 3);
+  input(SCE_CTRL_CROSS);
+  assert(anchor >= 0 && !list[1].tool);
+  screen();
+  for (int k = 0; k < 10; k++)
+    input(SCE_CTRL_RIGHT);
+  screen(); // the chart maps the cursor to a bar each frame
+  input(SCE_CTRL_CROSS);
+  assert(list[1].tool == 3 && list[1].b > list[1].a && anchor < 0);
+  input(SCE_CTRL_SQUARE); // select first drawing and redraw it elsewhere
+  assert(selected == 0);
+  int before = list[0].p;
+  for (int k = 0; k < 20; k++)
+    input(SCE_CTRL_UP);
+  screen();
+  input(SCE_CTRL_CROSS);
+  assert(list[0].tool == 1 && list[0].p != before && selected == -1);
+  input(SCE_CTRL_CIRCLE);
+  assert(!drawing);
+  // Alerts fire once and are removed.
+  list[2] = {6, 0, 0, e.market[sym].bid, e.market[sym].bid};
+  assert(checkAlerts() == sym && !list[2].tool && checkAlerts() == -1);
+  // High-contrast theme toggles on the Accounts tab and redraws.
+  go(5);
+  contrast = 0;
+  applyTheme();
+  input(SCE_CTRL_SQUARE);
+  assert(contrast == 1 && white == themes[1].white);
+  style = 0;
+  go(1);
+  screen();
+  go(5);
+  input(SCE_CTRL_SQUARE);
+  assert(contrast == 0 && navy == themes[0].navy);
 }

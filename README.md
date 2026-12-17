@@ -1,4 +1,4 @@
-# VitaTrader4 0.4 with VitaMT4Engine development source
+# VitaTrader4 0.5 with VitaMT4Engine development source
 
 This is a partial, offline implementation. No release VPK is included. No broker authentication, network quotes or real execution exist in this tree. Do not enter credentials. All values and orders use synthetic data.
 
@@ -18,14 +18,14 @@ The build log records the internal cross-build and host results. Host tests use 
 
 ## Controls and scope
 
-- L/R or touch a tab to navigate. Start and X saves and exits. Two alternating checksummed snapshots in ux0:data/VTRD00001 preserve quotes, chart settings, marks, accounts and history. Automatic save every 60 simulated minutes. Binary saves are specific to this version and ABI.
-- Quotes uses Up/Down for symbol, X for chart, Square for ticket and Triangle for pause. Only EURUSD, GBPUSD and AUDUSD. Touch a quote to chart it.
+- L/R or touch a tab to navigate. Start and X saves and exits. Two alternating checksummed snapshots in ux0:data/VTRD00001 preserve quotes, chart settings, marks, accounts and history. Automatic save every 60 simulated minutes. Binary saves are specific to this ABI. Saves from 0.3 and 0.4 are upgraded on load; the three new symbols start with fresh history.
+- Quotes uses Up/Down for symbol, X for chart, Square for ticket and Triangle for pause. Six symbols: EURUSD, GBPUSD, AUDUSD, USDCAD, USDCHF and EURGBP. Touch a quote to chart it.
 - Chart supports drag and horizontal pinch, left stick pan and right stick vertical zoom. X cycles periods, Square styles, Triangle cycles twelve studies. MN30 is fixed at 30 days. Price overlays: SMA 20, Bollinger Bands 20/2, EMA 20 and Parabolic SAR 0.02/0.2. Lower pane: RSI 14, MACD 12/26/9 with signal and histogram, ATR 14, Stochastic 14/3/3 with %D, CCI 20, Williams %R 14 and Momentum 14 (MT4 ratio form), with reference levels. RSI and ATR use Wilder smoothing, EMAs are seeded with an SMA, and bands use population deviation as MT4 does. ATR and MACD are in points. Study history is limited to retained bars, so warm-up bars are left blank. Entry, initial stop and target lines appear when in view.
-- Select opens chart or drawing mode. Use arrows to move, Triangle to cycle, X to set a point, Square to clear and Circle to leave. Trend, rectangle and Fibonacci take two points. Only one saved object per instrument and period. An alert clears after the first crossing. The notice disappears on button input.
-- Ticket uses arrows for fields and values. Square cycles trailing distance and Triangle cycles pending expiry. A trail activates after reaching its distance in profit. Zero disables a level or expiry. Displayed risk is nominal stop distance times size. Zero without a stop means undefined risk. Submit then X again confirms.
-- Positions allows edits and partial closes with X. Triangle then X closes and cancels everything in the selected practice account.
-- History uses Triangle for a summary and cumulative realised P/L, Square there to write practice1.csv or practice2.csv in the data directory. Last 100 exits or cancellations only. Windows use simulated minutes. Accounts switches between two practice accounts with X.
-- Both accounts use synthetic fixed spreads, 100000 units per lot and 1:100 leverage. A warning below 100% and forced closure at 50% margin level are simulator choices. No swaps, fees, slippage or currency conversion. One simulated minute per 60 active frames.
+- Select opens chart or drawing mode. Use arrows to move the cursor and X to set a point. Trend, rectangle and Fibonacci take two points. Each instrument and period keeps up to 8 drawings. Triangle cycles the tool. Square selects the next drawing (highlighted white), then none; with one selected, X redraws it and Triangle deletes it. Circle leaves. An alert line is labelled ALERT, fires once when price touches it, then is removed, and also sends a Vita system notification (not yet verified on hardware).
+- Ticket uses arrows for fields and values. Square cycles trailing distance and Triangle cycles pending expiry. A trail activates after reaching its distance in profit. Zero disables a level or expiry. Displayed risk is stop distance times size, converted to USD. Zero without a stop means undefined risk. Submit then X again confirms.
+- Positions opens a position with X to edit levels, close part of it, close it, or reverse it (close and open the same size the other way with the same stop and target; if margin rejects the new order the close still stands and a notice says so). Triangle opens bulk close: everything, profitable positions, losing positions, or everything on the highlighted order's symbol.
+- History uses Triangle for a summary and cumulative realised P/L, Square there to write practice1.csv or practice2.csv in the data directory. Last 100 exits or cancellations only. Windows use simulated minutes. Accounts switches between two practice accounts with X. Square there turns on a high-contrast theme: black background, blue for rising and orange for falling (distinct with red-green colour blindness), and hollow falling candles so direction does not rely on colour.
+- Both accounts use synthetic fixed spreads, 100000 units per lot and 1:100 leverage. A warning below 100% and forced closure at 50% margin level are simulator choices. P/L and margin are converted to USD: USDCAD and USDCHF through their own rate, EURGBP through GBPUSD (margin through EURUSD). No swaps, fees or slippage. One simulated minute per 60 active frames.
 
 ## Artwork
 
@@ -37,4 +37,4 @@ Direct Exness MT4 access requires a compatible standalone client implementation 
 
 The Vita network stack is now initialised at launch and its status appears on the Accounts tab. No broker traffic is sent.
 
-Also outstanding are broker discovery, account security, real history, additional instruments, custom studies and layouts, complete drawing editing, advanced execution tools, notification integration, accessibility and physical-device validation.
+Also outstanding are broker discovery, a credential entry screen (the vault exists but has nothing to log in to), real history and physical-device validation. A larger-text mode is not included because the built-in PGF font layout is fixed-size.

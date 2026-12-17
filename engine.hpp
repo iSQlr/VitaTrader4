@@ -5,7 +5,15 @@
 #include <cstdint>
 #include <vector>
 using namespace std;
-constexpr const char *names[] = {"EURUSD", "GBPUSD", "AUDUSD"};
+constexpr int symbolCount = 6, maxMarks = 8;
+constexpr const char *names[] = {"EURUSD", "GBPUSD", "AUDUSD",
+                                 "USDCAD", "USDCHF", "EURGBP"};
+// How a symbol's prices convert to USD: quote currency is USD, base currency
+// is USD, or a GBP-quoted cross converted through GBPUSD.
+enum class Quote { Usd, BaseUsd, Gbp };
+constexpr Quote quoting[] = {Quote::Usd,     Quote::Usd,     Quote::Usd,
+                             Quote::BaseUsd, Quote::BaseUsd, Quote::Gbp};
+constexpr int EURUSD = 0, GBPUSD = 1;
 constexpr const char *types[] = {"Buy",        "Sell",     "Buy Limit",
                                  "Sell Limit", "Buy Stop", "Sell Stop"};
 constexpr int frames[] = {1, 5, 15, 30, 60, 240, 1440, 10080, 43200};
@@ -64,9 +72,13 @@ struct Mark {
   int tool = 0, a = 0, b = 0, p = 0, q = 0;
 };
 struct Engine {
-  Mark marks[3][9]{};
-  array<Market, 3> market{
-      {{108000, 10, 29}, {127000, 15, 61}, {66500, 12, 91}}};
+  Mark marks[symbolCount][9][maxMarks]{};
+  array<Market, symbolCount> market{{{108000, 10, 29},
+                                     {127000, 15, 61},
+                                     {66500, 12, 91},
+                                     {136500, 18, 113},
+                                     {88500, 16, 131},
+                                     {85200, 14, 151}}};
   Book books[2];
   int account = 0, t = 0, nextId = 1;
   Book &book() { return books[account]; }
@@ -78,12 +90,36 @@ struct Engine {
     return quote(o, true) +
            (o.pending() ? (o.type >= 4 ? 1 : -1) * o.sign() * o.distance : 0);
   }
+  // Converts an amount in the symbol's quote currency (cents) to USD cents.
+  long long toUsd(int symbol, long long cents) const {
+    switch (quoting[symbol]) {
+    case Quote::BaseUsd:
+      return cents * 100000 / market[symbol].bid;
+    case Quote::Gbp:
+      return cents * market[GBPUSD].bid / 100000;
+    default:
+      return cents;
+    }
+  }
+  // USD value of one unit of the base currency, in 1e-5.
+  long long baseUsd(int symbol) const {
+    switch (quoting[symbol]) {
+    case Quote::BaseUsd:
+      return 100000;
+    case Quote::Gbp:
+      return market[EURUSD].bid;
+    default:
+      return market[symbol].bid;
+    }
+  }
   long long profit(const Order &o) const {
-    return o.pending() ? 0
-                       : 1LL * (quote(o, false) - o.entry) * o.sign() * o.size;
+    return o.pending()
+               ? 0
+               : toUsd(o.symbol,
+                       1LL * (quote(o, false) - o.entry) * o.sign() * o.size);
   }
   long long margin(const Order &o) const {
-    return 1LL * o.size * market[o.symbol].bid / 100;
+    return 1LL * o.size * baseUsd(o.symbol) / 100;
   }
   long long equity(const Book &b) const {
     long long e = b.balance;
@@ -100,7 +136,7 @@ struct Engine {
   }
   bool place(Order o) {
     auto &b = book();
-    if (o.symbol < 0 || o.symbol >= 3 || o.type < 0 || o.type > 5 ||
+    if (o.symbol < 0 || o.symbol >= symbolCount || o.type < 0 || o.type > 5 ||
         o.size < 1 || o.size > 100 || o.distance < 20 || o.distance > 5000 ||
         o.sl < 0 || o.tp < 0 || o.sl > 5000 || o.tp > 5000 ||
         (o.sl && o.sl <= market[o.symbol].spread) || b.orders.size() >= 32)
@@ -177,10 +213,42 @@ struct Engine {
           close(b, i, o.size, "TP");
       }
   }
-  void closeAll() {
+  void closeAll() { closeWhere(All); }
+  enum Scope { All, Winners, Losers, Symbol };
+  // Closes or cancels matching orders in the current book; returns how many.
+  // Winners and Losers only consider filled positions.
+  int closeWhere(Scope scope, int symbol = -1) {
     auto &b = book();
-    while (!b.orders.empty())
-      close(b, int(b.orders.size()) - 1, b.orders.back().size, "All");
+    int n = 0;
+    for (int i = int(b.orders.size()) - 1; i >= 0; i--) {
+      auto &o = b.orders[i];
+      long long p = profit(o);
+      bool hit = scope == All || (scope == Symbol && o.symbol == symbol) ||
+                 (!o.pending() && (scope == Winners ? p > 0 : scope == Losers && p < 0));
+      if (hit) {
+        close(b, i, o.size, o.pending() ? "Cancel" : "All");
+        n++;
+      }
+    }
+    return n;
+  }
+  // Closes a filled position and opens the same size the other way with the
+  // same stop and target distances. Returns 0 on success, 1 if the position
+  // could not be closed, 2 if it closed but the new order was rejected.
+  int reverse(int i) {
+    auto &b = book();
+    if (i < 0 || i >= int(b.orders.size()) || b.orders[i].pending())
+      return 1;
+    Order next{};
+    auto &o = b.orders[i];
+    next.symbol = o.symbol;
+    next.type = o.buy() ? 1 : 0;
+    next.size = o.size;
+    next.sl = o.sl;
+    next.tp = o.tp;
+    next.trail = o.trail;
+    close(b, i, o.size, "Manual");
+    return place(next) ? 0 : 2;
   }
   void stopOut() {
     for (auto &b : books)

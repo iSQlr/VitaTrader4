@@ -24,15 +24,15 @@ int main() {
   assert(b.orders.empty() && !strcmp(b.history.back().reason, "Trail"));
   e.advance();
   assert(e.place(o));
-  e.marks[0][0] = {1, 20, 20, 105000, 105000};
-  storage::Settings prefs{1, 2, 48, 1, 6};
+  e.marks[0][0][3] = {1, 20, 20, 105000, 105000};
+  storage::Settings prefs{1, 2, 48, 1, 6, 1};
   assert(storage::save("testslot", e, prefs));
   e.advance();
   assert(storage::save("testslot", e, prefs));
   Engine restored;
   assert(storage::load("testslot", restored, prefs));
   assert(restored.t == e.t && restored.book().orders.size() == 1 &&
-         restored.marks[0][0].p == 105000);
+         restored.marks[0][0][3].p == 105000 && prefs.contrast == 1);
   e.advance();
   restored.advance();
   assert(restored.market[0].bid == e.market[0].bid);
