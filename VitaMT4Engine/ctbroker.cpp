@@ -835,9 +835,10 @@ void CtraderBroker::step() {
     return s.askBars(Impl::Chart, symbol, frame, candleCount, s.chartShrink, now);
   }
   if (ea >= 0 && ea < N && s.symbolId[ea] && (ea != s.haveEa || now >= s.nextEa)) {
+    int count = ea != s.haveEa ? eaHistory : eaCount;
     s.haveEa = ea;
     s.nextEa = now + eaMs;
-    return s.askBars(Impl::Ea, ea, 0, eaCount, 0, now);
+    return s.askBars(Impl::Ea, ea, 0, count, 0, now);
   }
   if (historyFor >= 0 && historyFor < N) {
     {

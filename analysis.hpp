@@ -109,6 +109,25 @@ inline Series atr(const vector<Bar> &v, int n) {
               : v[i].h - v[i].l;
   return wilder(tr, n);
 }
+// Wilder's ADX: +DI/-DI from directional movement over Wilder-smoothed true
+// range, DX = 100 |+DI - -DI| / (+DI + -DI), ADX = Wilder average of DX.
+inline Series adx(const vector<Bar> &v, int n) {
+  Series tr(v.size(), none), up(v.size(), none), dn(v.size(), none);
+  for (size_t i = 1; i < v.size(); i++) {
+    tr[i] = max(v[i].h, v[i - 1].c) - min(v[i].l, v[i - 1].c);
+    double u = v[i].h - v[i - 1].h, d = v[i - 1].l - v[i].l;
+    up[i] = u > d && u > 0 ? u : 0;
+    dn[i] = d > u && d > 0 ? d : 0;
+  }
+  auto t = wilder(tr, n), p = wilder(up, n), m = wilder(dn, n);
+  Series dx(v.size(), none);
+  for (size_t i = 0; i < v.size(); i++)
+    if (has(t[i]) && t[i] > 0) {
+      double pdi = 100 * p[i] / t[i], mdi = 100 * m[i] / t[i];
+      dx[i] = pdi + mdi > 0 ? 100 * fabs(pdi - mdi) / (pdi + mdi) : 0;
+    }
+  return wilder(dx, n);
+}
 struct Stoch {
   Series k, d;
 };

@@ -370,7 +370,7 @@ void OandaBroker::step() {
   }
   if (eaSymbol >= 0 && (eaSymbol != d->haveEa || now >= d->nextEa)) {
     d->nextEa = now + eaMs;
-    auto c = getCandles(*d->transport, d->accountId, eaSymbol, 0, eaCount);
+    auto c = getCandles(*d->transport, d->accountId, eaSymbol, 0, eaSymbol != d->haveEa ? eaHistory : eaCount);
     if (!d->handle(c, now))
       return;
     d->haveEa = eaSymbol;

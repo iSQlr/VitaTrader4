@@ -163,7 +163,7 @@ inline void upgradeV4() {
 inline bool valid(Order o) {
   return o.symbol >= 0 && o.symbol < symbolCount && o.type >= 0 && o.type < 6 &&
          o.size > 0 && o.size <= 100 && o.entry > 0 && o.entry < 4 * specs[o.symbol].start &&
-         o.sl >= 0 && o.sl <= 5000 && o.tp >= 0 && o.tp <= 5000 && o.id > 0 &&
+         o.sl >= -5000 && o.sl <= 5000 && o.tp >= 0 && o.tp <= 5000 && o.id > 0 &&
          o.id < data.nextId;
 }
 inline bool readSlot(const char *path) {

@@ -28,6 +28,7 @@ extern "C" {
 #include "VitaMT4Engine/https.hpp"
 #include "VitaMT4Engine/ctbroker.hpp"
 #include "VitaMT4Engine/ctrader.hpp"
+#include <chrono>
 #include <cstdarg>
 #include <cstring>
 #include <cstdio>
@@ -68,7 +69,7 @@ std::string oandaId;    // trade or order being managed
 bool oandaPending = false;
 bool online() { return broker && bv.state == vt::Broker::State::Online; }
 // The signed-in broker and account kind, e.g. "IC Markets cTrader demo".
-const char *venue() { return bv.venue.empty() ? "your broker" : bv.venue.c_str(); }
+const char *venueName() { return bv.venue.empty() ? "your broker" : bv.venue.c_str(); }
 // Sim prices, or OANDA's while signed in. 0 when OANDA has none yet.
 int bidOf(int s) { return online() ? int(bv.quotes[s].bid) : e.market[s].bid; }
 int askOf(int s) { return online() ? int(bv.quotes[s].ask) : e.market[s].ask(); }
@@ -517,7 +518,7 @@ void watchInput(unsigned key) {
 void markets() {
   const AsTheme *T = as_theme();
   AsRect body = as_frame_body();
-  title("Markets", online() ? fmt("%s  \xc2\xb7  %s", venue(), bv.account.id.c_str())
+  title("Markets", online() ? fmt("%s  \xc2\xb7  %s", venueName(), bv.account.id.c_str())
                             : fmt("Practice simulator  \xc2\xb7  Day %d  %02d:%02d%s", e.t / 1440 + 1,
                                   e.t / 60 % 24, e.t % 60, paused ? "  \xc2\xb7  Paused" : ""));
   float lw = 560, gy = body.y + 48;
@@ -610,7 +611,7 @@ void ticket() {
   title(manage ? (draft.pending() ? "Pending order" : "Position") : "New order",
         fmt("%s  \xc2\xb7  %s  \xc2\xb7  %s", pairName(draft.symbol), types[draft.type],
             manage && oanda ? fmt("#%s", oandaId.c_str())
-            : oanda         ? (bv.live ? fmt("%s, read only", venue()) : venue())
+            : oanda         ? (bv.live ? fmt("%s, read only", venueName()) : venueName())
                             : fmt("Practice #%d", id)));
   const char *fields[] = {"Order type", "Volume (lots)", "Entry gap (points)",
                           "Stop loss (points)", "Take profit (points)",
@@ -696,7 +697,7 @@ void ticket() {
                               (draft.pending() ? draft.size : qty) / 100., pairName(draft.symbol))
                         : "Close this position and open the same size the other way?")
         : fmt("%s %.2f lots of %s%s.", types[draft.type], draft.size / 100., pairName(draft.symbol),
-              oanda ? fmt(" on %s", venue()) : " in the practice simulator");
+              oanda ? fmt(" on %s", venueName()) : " in the practice simulator");
     AsDialog d{manage ? "Confirm" : oanda ? "Send this order?" : "Place practice order?",
                what, "Back", oanda ? "Send" : "Confirm", manage && field == 4, 1};
     int choice = as_dialog(as_id("confirm"), &d, 1.f);
@@ -737,13 +738,13 @@ void positions(bool hist) {
         if (!h.order.pending())
           wins += h.cents > 0, count++;
     }
-    title("History", fmt("%s  \xc2\xb7  %d trades  \xc2\xb7  %.0f%% won", oanda ? venue() : "since reset",
+    title("History", fmt("%s  \xc2\xb7  %d trades  \xc2\xb7  %.0f%% won", oanda ? venueName() : "since reset",
                          count, count ? 100.0 * wins / count : 0.0));
     text(AS_T_HEADING, body.x + 130, body.y, overall > 0 ? upColor() : overall < 0 ? downColor() : T->text2,
          AS_AL_LEFT, fmt("Overall %s", signedMoney(overall, oanda ? currency() : "USD")));
   } else
-    title("Positions", n ? fmt("%d of %d  \xc2\xb7  %s", row + 1, n, oanda ? venue() : "Practice simulator")
-                         : oanda ? venue() : "Practice simulator");
+    title("Positions", n ? fmt("%d of %d  \xc2\xb7  %s", row + 1, n, oanda ? venueName() : "Practice simulator")
+                         : oanda ? venueName() : "Practice simulator");
   if (!n) {
     as_empty(as_rect(body.x, body.y + 48, body.w, body.h - 48),
              hist ? as_icon_clock : as_icon_list, hist ? "No closed trades yet" : "No open positions",
@@ -836,7 +837,7 @@ void accountPage() {
               in.x, in.y + 70, in.w, T->text2, AS_AL_LEFT, 2);
   if (online()) {
     text(AS_T_META, in.x, in.y + 130, T->text2, AS_AL_LEFT,
-         fmt("%s%s  \xc2\xb7  %s", venue(), bv.live ? " (read only)" : "", bv.account.id.c_str()));
+         fmt("%s%s  \xc2\xb7  %s", venueName(), bv.live ? " (read only)" : "", bv.account.id.c_str()));
     text(AS_T_DISPLAY, in.x, in.y + 156, T->text, AS_AL_LEFT, money(bv.account.nav, currency()));
     text(AS_T_META, in.x, in.y + 210, T->text2, AS_AL_LEFT,
          fmt("%d open  \xc2\xb7  %d pending", bv.account.openTrades, bv.account.pendingOrders));
@@ -1021,10 +1022,15 @@ void quitDialog() {
 
 
 // ------------------------------------------------------------------ EA
-// The simulator and OANDA fxPractice as places the EA can trade.
+// USD cents lost or won on 0.01 lot over `points`, at the prices shown now
+// (broker prices while signed in).
+long long usdPerLot(int symbol, long long points) {
+  return quoteToUsd(symbol, Engine::quoteCents(symbol, points, 1), [](int s) { return bidOf(s); });
+}
+// The simulator as a place the EA trades. Its clock is simulated minutes.
 struct SimVenue : ea::Venue {
   std::vector<Bar> bars;
-  std::vector<std::pair<int, long long>> mine; // order id, minute opened
+  std::vector<std::pair<int, long long>> mine; // order id, ms opened
   bool ready() override { return true; }
   void quote(int s, int &bid, int &ask) override { bid = e.market[s].bid, ask = e.market[s].ask(); }
   const vector<Bar> &closedBars(int s) override {
@@ -1033,8 +1039,11 @@ struct SimVenue : ea::Venue {
     return bars;
   }
   long long barClock(int) override { return e.t; }
-  long long minute() override { return e.t; }
+  long long nowMs() override { return e.t * 60000LL; }
   long long equity() override { return e.equity(e.book()); }
+  long long lossPerLot(int s, long long points) override {
+    return e.toUsd(s, Engine::quoteCents(s, points, 1));
+  }
   std::vector<ea::Position> positions(int s) override {
     std::vector<ea::Position> out;
     std::vector<std::pair<int, long long>> still;
@@ -1043,21 +1052,44 @@ struct SimVenue : ea::Venue {
         if (o.id == m.first) {
           still.push_back(m);
           if (o.symbol == s)
-            out.push_back({std::to_string(o.id), o.sign(), m.second});
+            out.push_back({std::to_string(o.id), o.sign(), m.second, o.entry, o.sl ? o.stop() : 0,
+                           o.tp ? o.target() : 0});
         }
     mine = still; // closed by stop or target meanwhile
     return out;
   }
-  bool open(const ea::Settings &st, int dir, std::string &why) override {
+  bool open(int s, int dir, int size, int stop, int target, std::string &why) override {
     Order o;
-    o.symbol = st.symbol, o.type = dir > 0 ? 0 : 1, o.size = st.size, o.sl = st.stop, o.tp = st.target;
-    int id = e.nextId;
-    if (!e.place(o)) {
-      why = "margin or limits";
+    o.symbol = s, o.type = dir > 0 ? 0 : 1, o.size = size;
+    int entry = dir > 0 ? e.market[s].ask() : e.market[s].bid;
+    o.sl = (entry - stop) * dir, o.tp = (target - entry) * dir;
+    if (o.sl > 5000 || o.tp > 5000) {
+      why = "stop or target beyond the simulator's 5,000-point limit";
       return false;
     }
-    mine.push_back({id, e.t});
+    int id = e.nextId;
+    if (!e.place(o)) {
+      why = "margin, volume or levels";
+      return false;
+    }
+    mine.push_back({id, nowMs()});
     return true;
+  }
+  bool moveStop(const ea::Position &p, int stop, std::string &why) override {
+    auto &b = e.book();
+    for (int i = 0; i < int(b.orders.size()); i++)
+      if (std::to_string(b.orders[i].id) == p.id) {
+        auto &o = b.orders[i];
+        int sl = (o.entry - stop) * o.sign();
+        if (sl == 0)
+          sl = -1; // 0 means "no stop" here: break-even sits one point in profit
+        if (e.edit(i, sl, o.tp))
+          return true;
+        why = "level too close to price";
+        return false;
+      }
+    why = "gone";
+    return false;
   }
   bool close(const ea::Position &p, std::string &why) override {
     auto &b = e.book();
@@ -1070,46 +1102,84 @@ struct SimVenue : ea::Venue {
     return false;
   }
 } simVenue;
-struct OandaVenue : ea::Venue {
+// A broker demo account as a place the EA trades. Its bars merge the first
+// long fetch with later short ones.
+struct BrokerVenue : ea::Venue {
+  std::vector<vt::oanda::Candle> merged;
+  int mergedSymbol = -1;
+  std::uint64_t seenSeq = ~0ull;
   std::vector<Bar> bars;
+  void absorb() {
+    if (bv.seq == seenSeq)
+      return;
+    seenSeq = bv.seq;
+    if (bv.eaSymbol != mergedSymbol)
+      merged.clear(), mergedSymbol = bv.eaSymbol;
+    for (auto &c : bv.eaCandles) {
+      while (!merged.empty() && merged.back().time >= c.time && !merged.back().complete)
+        merged.pop_back();
+      if (merged.empty() || c.time > merged.back().time)
+        merged.push_back(c);
+      else
+        for (auto it = merged.rbegin(); it != merged.rend() && it->time >= c.time; ++it)
+          if (it->time == c.time)
+            *it = c;
+    }
+    if (merged.size() > 4000)
+      merged.erase(merged.begin(), merged.end() - 4000);
+  }
   bool ready() override { return online() && !bv.live && !bv.busy; }
   void quote(int s, int &bid, int &ask) override { bid = int(bv.quotes[s].bid), ask = int(bv.quotes[s].ask); }
   const vector<Bar> &closedBars(int s) override {
+    absorb();
     bars.clear();
-    if (bv.eaSymbol == s)
-      for (auto &c : bv.eaCandles)
+    if (mergedSymbol == s)
+      for (auto &c : merged)
         if (c.complete)
           bars.push_back({int(c.o), int(c.h), int(c.l), int(c.c)});
     return bars;
   }
   long long barClock(int s) override {
-    if (bv.eaSymbol != s)
+    absorb();
+    if (mergedSymbol != s)
       return -1;
-    for (auto it = bv.eaCandles.rbegin(); it != bv.eaCandles.rend(); ++it)
+    for (auto it = merged.rbegin(); it != merged.rend(); ++it)
       if (it->complete)
         return it->time;
     return -1;
   }
-  long long minute() override { return (long long)time(nullptr) / 60; }
+  long long nowMs() override {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
+  }
   long long equity() override { return bv.account.nav; }
+  long long lossPerLot(int s, long long points) override { return usdPerLot(s, points); }
   std::vector<ea::Position> positions(int s) override {
     std::vector<ea::Position> out;
     for (auto &t : bv.trades)
       if (t.symbol == s && t.clientId.rfind("ea-", 0) == 0)
-        out.push_back({t.id, t.units > 0 ? 1 : -1, t.openTime / 60});
+        out.push_back({t.id, t.units > 0 ? 1 : -1, t.openTime * 1000, int(t.price), int(t.sl), int(t.tp)});
     return out;
   }
-  bool open(const ea::Settings &st, int dir, std::string &why) override {
+  bool open(int s, int dir, int size, int stop, int target, std::string &why) override {
     vt::Broker::Command c;
     c.kind = c.Order;
-    long long entry = dir > 0 ? bv.quotes[st.symbol].ask : bv.quotes[st.symbol].bid;
-    c.order.symbol = st.symbol;
-    c.order.units = unitsOf(st.symbol, st.size) * dir;
-    c.order.size = st.size;
-    c.order.sl = entry - dir * st.stop;
-    c.order.tp = entry + dir * st.target;
+    c.order.symbol = s;
+    c.order.units = unitsOf(s, size) * dir;
+    if (!c.order.units)
+      c.order.units = dir; // direction for cTrader; OANDA refuses below one unit
+    c.order.size = size;
+    c.order.sl = stop, c.order.tp = target;
     static unsigned n = 0;
     c.order.clientId = "ea-" + std::to_string((long long)time(nullptr)) + "-" + std::to_string(++n);
+    return broker->submit(c, why);
+  }
+  bool moveStop(const ea::Position &p, int stop, std::string &why) override {
+    vt::Broker::Command c;
+    c.kind = c.Modify;
+    c.id = p.id;
+    c.sl = stop, c.tp = p.target; // the target stays
+    c.order.symbol = bot().s.symbol;
     return broker->submit(c, why);
   }
   bool close(const ea::Position &p, std::string &why) override {
@@ -1118,21 +1188,25 @@ struct OandaVenue : ea::Venue {
     c.id = p.id;
     return broker->submit(c, why);
   }
-} oandaVenue;
+  static ea::Runner &bot();
+} brokerVenue;
 ea::Runner bot;
-bool botOnOanda = false, eaConfirm = false, btOpen = false, btWaiting = false;
+ea::Runner &BrokerVenue::bot() { return ::bot; }
+bool botOnBroker = false, eaConfirm = false, btOpen = false, btWaiting = false;
 int eaField = 0, btSpread = 0, btBars = 0;
+long long btStart = 0;
 ea::Report bt;
 ea::Settings btSettings;
-const int btSlip = 2; // points of slippage charged on entries and stop or time exits
+const int btSlip = 2; // points charged on entries and on stop or time exits
 bool eaActive() { return bot.running || bot.closing; }
-ea::Venue &eaVenue() { return botOnOanda ? (ea::Venue &)oandaVenue : simVenue; }
-long long usdOf(int symbol, long long c) { return e.toUsd(symbol, c); }
+ea::Venue &eaVenue() { return botOnBroker ? (ea::Venue &)brokerVenue : simVenue; }
 void runBacktest(const vector<Bar> &bars, int spread) {
   btSettings = bot.s;
   ea::clampSettings(btSettings);
   int symbol = btSettings.symbol;
-  bt = ea::backtest(bars, btSettings, spread, btSlip, [symbol](long long c) { return usdOf(symbol, c); });
+  btStart = online() ? bv.account.nav : e.equity(e.book());
+  bt = ea::backtest(bars, btSettings, spread, btSlip, btStart,
+                    [symbol](long long pts) { return usdPerLot(symbol, pts); });
   btSpread = spread, btBars = int(bars.size());
   btOpen = true;
 }
@@ -1145,7 +1219,7 @@ void startBacktest() {
   } else
     runBacktest(simVenue.closedBars(bot.s.symbol), e.market[bot.s.symbol].spread);
 }
-// Called every frame: finishes an OANDA backtest, keeps the EA ticking.
+// Called every frame: finishes a broker backtest, keeps the EA ticking.
 void eaFrame() {
   if (btWaiting && broker && !bv.historyLoading) {
     btWaiting = false;
@@ -1155,13 +1229,13 @@ void eaFrame() {
         if (c.complete)
           bars.push_back({int(c.o), int(c.h), int(c.l), int(c.c)});
       auto &q = bv.quotes[bot.s.symbol];
-      runBacktest(bars, q.bid && q.ask > q.bid ? int(q.ask - q.bid) : 14);
+      runBacktest(bars, q.bid && q.ask > q.bid ? int(q.ask - q.bid) : specs[bot.s.symbol].spread);
     } else
       notice = "Broker history unavailable; try again";
   }
   if (!eaActive())
     return;
-  if (botOnOanda && !online()) { // signed out or connection lost
+  if (botOnBroker && !online()) { // signed out or connection lost
     bot.running = bot.closing = false;
     bot.status = "Stopped: broker disconnected";
     as_toast_show(AS_TOAST_ERROR, "EA stopped: broker disconnected");
@@ -1172,64 +1246,91 @@ void eaFrame() {
   if (wasRunning && !bot.running)
     as_toast_show(AS_TOAST_ERROR, bot.status.c_str());
 }
-const char *eaFieldNames[] = {"Strategy", "Symbol", "Volume (lots)", "Stop loss (points)",
-                              "Take profit (points)", "Max hold (minutes)", "Max spread (points)",
-                              "Trades per hour", "Daily loss limit", "Backtest", "Start EA"};
+constexpr int eaFields = 11;
+const char *eaFieldNames[eaFields] = {"Strategy",      "Symbol",          "Risk profile",   "Max spread (points)",
+                                      "Max hold (seconds)", "Cooldown (seconds)", "Break-even at 1R",
+                                      "ATR trailing stop", "Tick stop / target (points)", "Backtest", "Start EA"};
+const int tickPairs[][2] = {{20, 40}, {30, 50}, {50, 80}, {80, 120}, {150, 250}, {300, 500}};
 const char *eaValue(int f) {
   auto &st = bot.s;
   switch (f) {
   case 0: return ea::strategyNames[st.strategy];
   case 1: return pairName(st.symbol);
-  case 2: return fmt("%.2f", st.size / 100.);
-  case 3: return fmt("%d", st.stop);
-  case 4: return fmt("%d", st.target);
-  case 5: return fmt("%d", st.maxHold);
-  case 6: return fmt("%d", st.maxSpread);
-  case 7: return fmt("%d", st.tradesPerHour);
-  case 8: return money(st.dailyLoss);
+  case 2: return fmt("%s, %.1f%%", ea::profiles[st.profile].name, ea::profiles[st.profile].risk);
+  case 3: return fmt("%d", st.maxSpread);
+  case 4: return fmt("%d", st.maxHold);
+  case 5: return fmt("%d", st.cooldown);
+  case 8: return fmt("%d / %d", st.tickStop, st.tickTarget);
   }
   return nullptr;
 }
 void eaChange(int f, int dx) {
   auto &st = bot.s;
+  auto step = [&](int v, const std::vector<int> &opts) {
+    int k = 0;
+    while (k < int(opts.size()) - 1 && opts[k] < v)
+      k++;
+    return opts[clamp(k + dx, 0, int(opts.size()) - 1)];
+  };
   switch (f) {
   case 0: st.strategy += dx; break;
   case 1: st.symbol += dx; break;
-  case 2: st.size += dx; break;
-  case 3: st.stop += 10 * dx; break;
-  case 4: st.target += 10 * dx; break;
-  case 5: st.maxHold += dx; break;
-  case 6: st.maxSpread += dx; break;
-  case 7: st.tradesPerHour += dx; break;
-  case 8: st.dailyLoss += 500 * dx; break;
+  case 2: st.profile += dx; break;
+  case 3: st.maxSpread = step(st.maxSpread, {5, 8, 10, 12, 15, 20, 30, 50, 80, 150, 300}); break;
+  case 4: st.maxHold = step(st.maxHold, {10, 15, 30, 60, 120, 300, 600, 900}); break;
+  case 5: st.cooldown = step(st.cooldown, {0, 15, 30, 60, 120, 300}); break;
+  case 6: st.breakEven = !st.breakEven; break;
+  case 7: st.trailing = !st.trailing; break;
+  case 8: {
+    int k = 0;
+    while (k < 5 && tickPairs[k][0] < st.tickStop)
+      k++;
+    k = clamp(k + dx, 0, 5);
+    st.tickStop = tickPairs[k][0], st.tickTarget = tickPairs[k][1];
+    break;
+  }
   }
   ea::clampSettings(st);
 }
 void btSheet() {
   const AsTheme *T = as_theme();
   as_scrim(0.6f);
-  AsRect s = as_sheet(as_rect(80, 96, 800, 392), 1.f, true);
-  text(AS_T_TITLE, s.x, s.y, T->text, AS_AL_LEFT, "Backtest");
-  as_txt(AS_T_META,
-         fmt("%s  \xc2\xb7  %s  \xc2\xb7  %d M1 bars (%.1f days)  \xc2\xb7  spread %d + slippage %d pts",
-             ea::strategyNames[btSettings.strategy], pairName(btSettings.symbol), btBars, btBars / 1440.,
-             btSpread, btSlip),
-         s.x, s.y + 40, T->text2, AS_AL_LEFT);
+  AsRect s = as_sheet(as_rect(56, 56, 848, 432), 1.f, true);
+  text(AS_T_TITLE, s.x, s.y - 4, T->text, AS_AL_LEFT, "Backtest");
+  as_txt_fit(AS_T_META,
+             fmt("%s  \xc2\xb7  %s  \xc2\xb7  %s  \xc2\xb7  %d M1 bars (%.1f days)  \xc2\xb7  spread %d + slippage %d pts  "
+                 "\xc2\xb7  from %s",
+                 ea::strategyNames[btSettings.strategy], pairName(btSettings.symbol),
+                 ea::profiles[btSettings.profile].name, btBars, btBars / 1440., btSpread, btSlip, money(btStart)),
+             s.x, s.y + 34, s.w, T->text2, AS_AL_LEFT);
+  if (bt.needsTicks) {
+    as_txt_wrap(AS_T_BODY,
+                "Adaptive momentum trades on live ticks, and no tick history is available in the app, so it "
+                "can't be backtested here. Forward-test it on a demo account and judge it by its results there.",
+                s.x, s.y + 80, s.w, T->warning, AS_AL_LEFT, 4);
+    hints({{AS_CIRCLE, 0, "Close"}});
+    return;
+  }
   struct {
     const char *k, *v;
     AsColor c;
-  } stats[] = {{"Net", signedMoney(bt.net), bt.net > 0 ? upColor() : bt.net < 0 ? downColor() : T->text},
-               {"Trades", fmt("%d", bt.trades), T->text},
-               {"Win rate", fmt("%.1f%%", bt.winRate()), T->text},
-               {"Profit factor", bt.grossLoss ? fmt("%.2f", bt.profitFactor()) : "\xe2\x80\x94", T->text},
-               {"Drawdown", money(bt.maxDrawdown), T->text},
-               {"Costs", money(bt.costs), T->text}};
-  for (int i = 0; i < 6; i++) {
-    float x = s.x + i * s.w / 6;
-    text(AS_T_META, x, s.y + 76, T->text2, AS_AL_LEFT, stats[i].k);
-    text(AS_T_HEADING, x, s.y + 98, stats[i].c, AS_AL_LEFT, stats[i].v);
+  } stats[] = {
+      {"Net", signedMoney(bt.net), bt.net > 0 ? upColor() : bt.net < 0 ? downColor() : T->text},
+      {"Return", fmt("%+.1f%%", 100.0 * bt.net / max(1LL, bt.start)), T->text},
+      {"Trades", fmt("%d", bt.trades), T->text},
+      {"Win rate", fmt("%.0f%%", bt.winRate()), T->text},
+      {"Profit factor", bt.grossLoss ? fmt("%.2f", bt.profitFactor()) : "\xe2\x80\x94", T->text},
+      {"Expectancy", bt.trades ? signedMoney(bt.expectancy()) : "\xe2\x80\x94", T->text},
+      {"Drawdown", fmt("%s (%.1f%%)", money(bt.maxDrawdown), bt.maxDrawdownPct), T->text},
+      {"Costs", money(bt.costs), T->text},
+      {"Loss streak", fmt("%d", bt.lossStreak), T->text},
+      {"Avg hold", fmt("%.1f min", bt.avgHoldBars), T->text}};
+  for (int i = 0; i < 10; i++) {
+    float x = s.x + (i % 5) * s.w / 5, y = s.y + 64 + (i / 5) * 48;
+    text(AS_T_META, x, y, T->text2, AS_AL_LEFT, stats[i].k);
+    text(AS_T_LABEL, x, y + 20, stats[i].c, AS_AL_LEFT, stats[i].v);
   }
-  AsRect g = as_rect(s.x, s.y + 140, s.w, s.h - 140 - 40);
+  AsRect g = as_rect(s.x, s.y + 168, s.w, s.h - 168 - 64);
   long long lo = 0, hi = 0;
   for (auto c : bt.curve)
     lo = min(lo, c), hi = max(hi, c);
@@ -1242,28 +1343,45 @@ void btSheet() {
             bt.curve[i] >= prev ? upColor() : downColor());
     prev = bt.curve[i];
   }
-  const char *verdict = bt.trades < 30
-      ? "Too few trades to judge. Try more history or another strategy."
-      : bt.net <= 0 ? "Loses money after costs on this data. Don't run it with these settings."
-                    : "Profitable on this data only. Past results don't predict live ones: run it on a demo account first.";
-  as_txt_fit(AS_T_CALLOUT, verdict, s.x, as_bottom(s) - 28, s.w,
-             bt.trades >= 30 && bt.net > 0 ? T->text : T->warning, AS_AL_LEFT);
+  // The most common reason a signal was not taken.
+  std::string why;
+  int most = 0, skipped = 0;
+  for (auto &kv : bt.rejected) {
+    skipped += kv.second;
+    if (kv.second > most)
+      most = kv.second, why = kv.first;
+  }
+  const char *verdict =
+      bt.trades == 0 && bt.minimumCapital > bt.start
+          ? fmt("No trades: 0.01 lot risks more than the profile allows. Needs about %s.", money(bt.minimumCapital))
+      : bt.trades < 30 ? "Too few trades to judge. Try more history, another symbol or another strategy."
+      : bt.passes()    ? "Meets the research gates on this data (PF > 1.5, drawdown < 15%). Forward-test it on demo."
+      : bt.net <= 0    ? "Loses money after costs on this data. Don't run it with these settings."
+                       : "Profitable but misses the gates (PF > 1.5, drawdown < 15%). Not good enough to trust.";
+  as_txt_fit(AS_T_CALLOUT, verdict, s.x, as_bottom(s) - 52, s.w,
+             bt.passes() ? T->text : T->warning, AS_AL_LEFT);
+  if (skipped)
+    as_txt_fit(AS_T_META, fmt("%d signals skipped; most often: %s (%d)", skipped, why.c_str(), most), s.x,
+               as_bottom(s) - 26, s.w, T->text3, AS_AL_LEFT);
   hints({{AS_CIRCLE, 0, "Close"}});
 }
 void eaPage() {
   const AsTheme *T = as_theme();
   AsRect body = as_frame_body();
-  bool oanda = eaActive() ? botOnOanda : online();
-  long long today = eaActive() ? eaVenue().equity() - bot.limits.dayStartEquity : 0;
-  title("EA", fmt("%s  \xc2\xb7  %s%s", oanda ? venue() : "Practice simulator", bot.status.c_str(),
+  bool onBroker = eaActive() ? botOnBroker : online();
+  long long today = eaActive() ? eaVenue().equity() - bot.dayStart : 0;
+  title("EA", fmt("%s  \xc2\xb7  %s%s", onBroker ? venueName() : "Practice simulator", bot.status.c_str(),
                   eaActive() ? fmt("  \xc2\xb7  %d in / %d out  \xc2\xb7  today %s", bot.entries, bot.exits,
-                                   signedMoney(today, oanda ? currency() : "USD"))
+                                   signedMoney(today, onBroker ? currency() : "USD"))
                              : ""));
+  AsAccessory acc = eaActive() ? AS_ACC_VALUE : AS_ACC_CYCLE;
   AsRowSpec left[6]{}, right[5]{};
   for (int i = 0; i < 6; i++)
-    left[i] = {nullptr, eaFieldNames[i], nullptr, eaValue(i), eaActive() ? AS_ACC_VALUE : AS_ACC_CYCLE};
-  for (int i = 0; i < 3; i++)
-    right[i] = {nullptr, eaFieldNames[6 + i], nullptr, eaValue(6 + i), eaActive() ? AS_ACC_VALUE : AS_ACC_CYCLE};
+    left[i] = {nullptr, eaFieldNames[i], nullptr, eaValue(i), acc};
+  right[0] = {nullptr, eaFieldNames[6], nullptr, nullptr, AS_ACC_TOGGLE, bot.s.breakEven};
+  right[1] = {nullptr, eaFieldNames[7], nullptr, nullptr, AS_ACC_TOGGLE, bot.s.trailing};
+  right[2] = {nullptr, "Tick stop / target", nullptr, eaValue(8), acc};
+  right[2].disabled = bot.s.strategy != ea::AdaptiveMomentum && bot.s.strategy != ea::HybridAdaptive;
   right[3] = {nullptr, btWaiting ? "Backtest (loading\xe2\x80\xa6)" : "Backtest", nullptr, nullptr, AS_ACC_CHEVRON};
   right[4] = {nullptr, eaActive() ? "Stop EA and close its trades" : "Start EA", nullptr, nullptr, AS_ACC_CHEVRON};
   right[4].danger = eaActive();
@@ -1276,15 +1394,17 @@ void eaPage() {
   extern void input(unsigned key);
   if (!modal && (a.gesture == AS_G_TAP || b.gesture == AS_G_TAP)) {
     eaField = a.gesture == AS_G_TAP ? a.index : 6 + b.index;
-    if (eaField >= 9)
+    if (eaField >= 9 || eaField == 6 || eaField == 7)
       input(SCE_CTRL_CROSS);
   }
-  float my = gy + as_group_h(right, 5) + 12;
-  as_txt_fit(AS_T_META, bot.last.empty() ? ea::strategyHelp[bot.s.strategy] : bot.last.c_str(),
-             body.x + half + 24, my, half, T->text3, AS_AL_LEFT);
+  float my = gy + as_group_h(right, 5) + 10;
+  as_txt_wrap(AS_T_META, bot.last.empty() ? ea::strategyHelp[bot.s.strategy] : bot.last.c_str(),
+              body.x + half + 24, my, half, T->text3, AS_AL_LEFT, 2);
   if (eaConfirm) {
     AsDialog d{"Start the EA?",
-               online() ? fmt("It opens and closes trades on %s by itself until you stop it.", venue())
+               online() ? fmt("It opens and closes trades on %s by itself until you stop it, risking %.1f%% of "
+                              "equity a trade.",
+                              venueName(), ea::profiles[bot.s.profile].risk)
                         : "It opens and closes trades in the practice simulator by itself until you stop it.",
                "Back", "Start", false, 1};
     int c = as_dialog(as_id("eastart"), &d, 1.f);
@@ -1316,8 +1436,8 @@ void eaInput(unsigned key) {
       eaConfirm = false;
     else if (x) {
       eaConfirm = false;
-      botOnOanda = online();
-      if (botOnOanda && bv.live) {
+      botOnBroker = online();
+      if (botOnBroker && bv.live) {
         notice = "Live trading is off in this build: use a demo account";
         return;
       }
@@ -1333,12 +1453,13 @@ void eaInput(unsigned key) {
     }
     return;
   }
-  eaField = (eaField + dy + 11) % 11;
-  if (dx && eaField < 9) {
+  eaField = (eaField + dy + eaFields) % eaFields;
+  bool toggle = x && (eaField == 6 || eaField == 7);
+  if ((dx || toggle) && eaField < 9) {
     if (eaActive())
       notice = "Stop the EA to change its settings";
     else
-      eaChange(eaField, dx);
+      eaChange(eaField, dx ? dx : 1);
   }
   if ((x && eaField == 9) || (key & SCE_CTRL_TRIANGLE)) {
     if (!btWaiting)
@@ -1864,7 +1985,7 @@ void syncBroker() {
   if (!broker)
     return;
   broker->watch(sym, frame);
-  broker->watchEa((bot.running && botOnOanda) || page == 6 ? bot.s.symbol : -1);
+  broker->watchEa((bot.running && botOnBroker) || page == 6 ? bot.s.symbol : -1);
   auto s = broker->seq();
   if (s == bvSeq)
     return;
@@ -2123,8 +2244,10 @@ int main(int argc, char **argv) {
       go(1);
     if (n == 9 || n == 10)
       go(6);
-    if (n == 10)
+    if (n == 10) { // a backtest of the trend strategy on the simulator's history
+      bot.s.strategy = ea::BollingerReversion, bot.s.maxSpread = 20, bot.s.profile = ea::Moderate;
       startBacktest();
+    }
     if (n == 11) { // the instruments sheet
       go(0);
       watchOpen = true;

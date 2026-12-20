@@ -1,14 +1,20 @@
-VitaTrader4 0.9 build results (2026-12-20, macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
+VitaTrader4 0.95 build results (2026-12-20, macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
 
-Vita: cmake + build OK with -Wall -Wextra -Werror. build/VitaTrader4.vpk 4,313,264 bytes,
-  unzip -t clean, SHA-256 c85a8d1d50057ace84dcfff14bb10bc1288edcd6b015843333b8a1c1813cab91.
+Vita: cmake + build OK with -Wall -Wextra -Werror. build/VitaTrader4.vpk 4,333,612 bytes,
+  unzip -t clean, SHA-256 49bf48536f04af5fb07f4d2d34ec6baafe4da39d245fd33d2171128901ea277f.
 Desktop preview (VT_DESKTOP): builds; docs/screenshots rendered by it.
 
 ./verify.sh, all under AddressSanitizer + UBSan:
   test, controls (25,000 random inputs through the UI, new sign-in form), regression, studytest,
   features (gold, Nasdaq and yen P/L and margin, leverage, $5 reset, 0.8 save migration),
+  eatest (the seven EZ Quantum Scalper strategies on 20,000 generated bars: every signal
+  re-checked against its conditions, BUY/SELL mirror symmetry, no lookahead, each strategy
+  fires; risk sizing by profile with daily and drawdown caps; backtest accounting; tick
+  buffer and momentum signal; live runner: sizing, break-even, time exit, cooldown, daily
+  halt, kill switch),
   credtest (cTrader key=value import, vault round trip of client ID/secret/token), uitest
-  (OANDA flows, EA, watchlist, $5 reset at 1:500 from the Account page, overall P/L), eatest,
+  (OANDA flows, the EA sending the exact risk-sized Bollinger order on a real
+  generated series through the fake OANDA server, EA on the simulator, watchlist, $5 reset at 1:500 from the Account page, overall P/L), eatest,
   net, vault and reconnect, oanda (12 instruments, per-instrument decimals), ctrader (sign-in
   handshake, wrong secret and wrong account refused, streaming prices for gold and USTEC,
   candles, deals, market and limit orders with the broker's lot sizes and minimums, cancel,

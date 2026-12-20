@@ -1,4 +1,4 @@
-# VitaTrader4 0.9
+# VitaTrader4 0.95
 
 A trading app for the PS Vita that connects straight to a broker, with no PC, bridge or hosted terminal:
 
@@ -12,7 +12,7 @@ A trading app for the PS Vita that connects straight to a broker, with no PC, br
 
 **Not MT4 or MT5.** VitaTrader4 does not connect to Exness or any MetaTrader server: MetaQuotes publishes no client interface for them.
 
-**Not yet run on a Vita.** Everything below has been tested on a Mac only (see BUILD-RESULTS.txt). Treat 0.9 as a demo-account build until it has been checked on hardware.
+**Not yet run on a Vita.** Everything below has been tested on a Mac only (see BUILD-RESULTS.txt). Treat 0.95 as a demo-account build until it has been checked on hardware.
 
 ![Markets](docs/screenshots/markets.png)
 ![Instruments](docs/screenshots/instruments.png)
@@ -92,28 +92,59 @@ OANDA does not accept clients from every country (South Africa, for example). Wh
 - **Bulk close:** on OANDA, "Close several" closes one matching trade per press, so each close is confirmed separately.
 - **Practice-only tools:** the drawing tools and the History report use the simulator's bar numbering, so they apply to the practice chart only.
 
-## EA (automated scalping)
+## EA (EZ Quantum Scalper strategies)
 
-The **EA** tab runs a minute-scale scalping strategy that opens and closes trades by itself. It can run on the practice simulator, or on your OANDA fxPractice account while you are signed in. It never trades a live account.
+The **EA** tab trades by itself using the strategies, risk profiles and trade management from the EZ Quantum Scalper specification (CLAUDE.md). It runs on the practice simulator, or on a broker **demo** account while you are signed in (for example your IC Markets cTrader demo). It never trades a live account.
 
-**No strategy here is promised to make money.** Use the backtester to see how a setting would have done, after costs, before you run it.
+**No strategy here is promised to make money.** The specification's own earlier research found every candidate losing after costs. Backtest first, then forward-test on demo.
 
-- **Strategies** (all on closed M1 bars; a signal on one bar trades at the next bar's open):
-  - **Range breakout:** a strong close beyond the last 15 bars' range.
-  - **Mean reversion:** price stretched 1.5 ATR from EMA 20, with RSI 14 under 30 or over 70.
-  - **EMA momentum:** EMA 5 crossing EMA 20 on a strong bar.
-- **Settings:** symbol, volume, stop loss and take profit in points, and max hold in minutes (the trade is closed at market after that).
-- **Safety limits:**
-  - one EA position at a time
-  - no new trades while the spread is above **Max spread**
-  - at most **Trades per hour** entries
-  - a **Daily loss limit**: when the account's equity is that far below where it started the day, the EA stops and closes its trades; it may trade again the next day
-  - the **kill switch** (□) stops the EA at once and closes its trades, one at a time
-  - settings are locked while it runs
-- **Its own trades only:** on OANDA, the EA tags its orders with a client ID starting `ea-` and only ever manages those, so trades you place by hand are left alone. Signing out, or losing the connection, stops it.
-- **Backtest** (△): runs the current settings over M1 history. That's the 5,000 most recent bars (about 3.5 trading days) from OANDA, or the simulator's last 511 bars. It charges the current spread on every entry and exit, plus 2 points of slippage on entries and stop or time exits. If one bar reaches both the stop and the target, the stop is counted first. The report shows net profit after costs, number of trades, win rate, profit factor, maximum drawdown and costs paid, with an equity curve and a plain verdict.
-- **The simulator is not a real test.** Its prices are a random walk, so every strategy loses there by roughly the spread. Judge settings on OANDA history, then forward-test on fxPractice for days before trusting them.
-- **Not saved yet:** EA settings reset when the app restarts.
+### Strategies
+
+All except Adaptive momentum run on completed M1 bars. A signal on one bar trades at the next bar's open. M5 and M15 values come from completed M1 bars only. SELL is the exact mirror of BUY, with RSI thresholds reflected about 50.
+
+| Strategy | Entry | Stop / target / hold |
+|---|---|---|
+| Trend scalping | M15 close above EMA 200, M5 EMA 50 above EMA 200, M1 EMA 9 crossing above EMA 21, RSI 50-70, ADX above 20, bullish candle | 1.2 ATR / 2 ATR / 15 min |
+| Liquidity sweep | A candle breaks the 20-bar low and closes back above it, with a lower wick of at least 1.5x the body and RSI crossing back above 30; entry on the first break of its high within 3 candles | sweep low - 0.2 ATR / 2R |
+| EMA pullback | EMA 20 > 50 > 200; a dip into the EMA 20-50 zone within 5 bars; a bullish close back above EMA 20 with RSI above 50 | 10-bar swing low / 2R |
+| Bollinger reversion | Close below the 20/2 lower band with RSI under 30 and ADX under 20, then the next close back inside | 1.5 ATR / middle band |
+| Breakout retest | Bullish close above the 20-bar high with a body over 1.2 ATR; within 5 bars a retest within 0.2 ATR and a bullish close above the level | retest low / 2R |
+| Adaptive momentum | Live ticks: at least 70% of the last 20 midpoint moves up, positive velocity and acceleration, tick rate above its recent baseline, M1 EMA 9 above EMA 21, spread within limit, expected move over costs | 30 / 50 points (3 / 5 pips) / 60 s, early exit when momentum fades after 3 s |
+| Hybrid adaptive | One strategy per setup from the regime. In priority order: excess spread or volatility means no trade, then liquidity sweep, breakout retest, strong trend (ADX 25+, aligned EMAs) for trend scalping, retracement (ADX 20-25) for pullback, sideways (ADX under 20) for Bollinger. Momentum when ticks show rapid movement | as the chosen strategy |
+
+Choices the specification leaves open are fixed and documented at the top of `ea.hpp`. Each setup trades once; a stale setup expires.
+
+### Risk and management
+
+| Profile | Risk per trade | Daily loss | Drawdown from peak | Daily entries |
+|---|---:|---:|---:|---:|
+| Conservative (default) | 0.5% | 2% | 10% | 5 |
+| Moderate | 1% | 3% | 15% | 10 |
+| Aggressive demo | 2% | 5% | 20% | 15 |
+
+- **Sizing:** the budget is equity times the risk %, capped by what's left of the day's loss budget and the drawdown budget. Size is that budget divided by the loss per 0.01 lot at the stop (plus a slippage allowance), **rounded down**.
+- **Never forced:** if even 0.01 lot would risk too much, the trade is skipped and the minimum equity it would need is reported.
+- **One position at a time**, with a **cooldown** after each exit and a **max spread** filter.
+- **Daily loss and drawdown halts:** the EA stops and closes its trades. A daily-loss halt clears the next UTC day.
+- **Break-even at 1R** (on by default) and an optional **ATR trailing stop**. In the simulator, break-even sits one point in profit, because a stop distance of 0 there means "no stop".
+- **Its own trades only:** EA orders carry an `ea-` client ID or label, and the EA never touches your manual trades. Signing out or losing the connection stops it.
+- **Kill switch** (□): stops the EA and closes its trades.
+
+### Backtest
+
+△ runs the current settings over M1 history: up to 5,000 bars (about 3.5 trading days) from the broker, or the simulator's last 511 bars.
+
+- **Costs:** the current spread plus 2 points of slippage on entries and on stop or time exits.
+- **Fills:** if a bar reaches both the stop and the target, the stop counts first. Break-even and trailing apply from the next bar.
+- **Compounding:** equity compounds from your current balance under the chosen profile.
+- **The report:** net and return, trades, win rate, profit factor, expectancy, maximum drawdown in money and percent, costs, longest losing streak, average hold, and the most common reason signals were skipped.
+- **Verdict:** checked against the specification's gates (profit factor above 1.5, drawdown under 15%, positive expectancy, at least 30 trades). If no trade could be sized, it says how much equity would be needed.
+- **Trend scalping needs about 3,000 M1 bars** to warm up its M15 EMA 200, so only the remaining ~2,000 bars of a 5,000-bar history produce its signals.
+- **Adaptive momentum can't be backtested:** there's no tick history in the app, and the report says so instead of inventing results. Forward-test it on demo.
+
+**The simulator is not a real test.** Its prices are a random walk; judge settings on broker history, then run on demo for days.
+
+EA settings reset when the app restarts.
 
 ## Controls
 
@@ -130,7 +161,7 @@ The **EA** tab runs a minute-scale scalping strategy that opens and closes trade
   - On OANDA, 0.01 lots is 1,000 units. Stop and target are sent as prices worked out from the current quote.
 - **Positions:** ✕ manages a trade: change its stop loss and take profit, close part or all of it, or cancel a pending order. Reverse is practice-only. △ closes several at once.
 - **History:** closed trades, with the **overall profit and loss** beside the title: every close since the practice account was last reset, or the broker's recent closed trades, plus how many and the win rate. In practice mode, △ opens the report and CSV export.
-- **EA:** Up/Down picks a setting, Left/Right changes it, △ backtests, ✕ on Start EA asks to confirm and starts it, □ is the kill switch.
+- **EA:** Up/Down picks a setting, Left/Right changes it, ✕ toggles break-even and trailing, △ backtests, ✕ on Start EA asks to confirm and starts it, □ is the kill switch.
 - **Account:** broker status, and the practice accounts. Choose a **Starting balance** ($5 to $100,000) and **Leverage** (1:30 to 1:1000), then **Reset Practice N** to start that account over (it asks first). ✕ on Practice 1 or 2 switches account; □ toggles high contrast (blue rises, orange falls, hollow falling candles). △ opens the broker sign-in.
 
 ## Build
@@ -166,7 +197,7 @@ Run them with:
 - `VitaMT4Engine/ctrader.*`: cTrader Open API JSON messages; no I/O
 - `VitaMT4Engine/ctbroker.*`: the cTrader session, on its own thread
 - `VitaMT4Engine/wsjson.*`: the WebSocket client for cTrader
-- `ea.hpp`: EA strategies, backtester, safety limits and runner; no I/O
+- `ea.hpp`: the EZ Quantum Scalper strategies, tick buffer, risk sizing, backtester and runner; no I/O
 - `credentials.hpp`: the sign-in form and vault actions
 - `main.cpp`: the UI
 - `third_party/astro`: the Astro UI kit. Its licences ship in the VPK under `assets/`.
@@ -182,5 +213,6 @@ Run them with:
 - No real broker sign-in has been tested: no cTrader or OANDA credentials were available while building. The cTrader session was tested against a scripted server and checked against the real demo host with fake credentials (it is refused, as it should be).
 - The EA has not traded a real demo account yet, and no strategy has been evaluated on real broker history.
 - IC Markets' Nasdaq is matched by the name USTEC (also NAS100 and US100); other cTrader brokers may name instruments differently.
-- Saving EA settings; refreshing an expired cTrader token from the app; JPY-pair and index pip conventions in the EA's defaults.
+- Saving EA settings; refreshing an expired cTrader token from the app.
+- From the specification, not done: news and session filters (no economic calendar data in the app), tick-history backtests for Adaptive momentum, walk-forward optimisation, 150/500 ms delay scenarios, and partial closes.
 - Streaming prices from OANDA (cTrader prices already stream).

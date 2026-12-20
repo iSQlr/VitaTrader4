@@ -54,4 +54,4 @@ set(VPK_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
   ${CMAKE_CURRENT_SOURCE_DIR}/assets/cacert.pem assets/cacert.pem)
 astro_add_assets(VPK_FILES)
-astro_create_vpk(VitaTrader4.vpk VTRD00001 "VitaTrader4" 00.90 eboot.bin ${VPK_FILES})
+astro_create_vpk(VitaTrader4.vpk VTRD00001 "VitaTrader4" 00.95 eboot.bin ${VPK_FILES})

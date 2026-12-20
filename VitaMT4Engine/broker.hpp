@@ -68,7 +68,8 @@ public:
   };
   static constexpr std::uint64_t priceMs = 1000, accountMs = 3000,
                                  candleMs = 15000;
-  static constexpr int candleCount = 300, eaCount = 120, historyCount = 5000;
+  // The EA's M1 feed starts with enough bars for an M15 EMA 200, then tops up.
+  static constexpr int candleCount = 300, eaHistory = 3600, eaCount = 60, historyCount = 5000;
   static constexpr std::uint64_t eaMs = 5000;
   virtual ~Broker() = default;
 

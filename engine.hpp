@@ -46,6 +46,20 @@ constexpr const char *periods[] = {"M1", "M5", "M15", "M30", "H1",
 struct Bar {
   int o, h, l, c;
 };
+// Quote-currency cents to USD cents, given each symbol's current bid. Used by
+// the simulator and, with broker prices, by the EA's position sizing.
+template <class BidOf> long long quoteToUsd(int symbol, long long cents, BidOf bid) {
+  switch (specs[symbol].quote) {
+  case Quote::BaseUsd:
+    return cents * pow10(specs[symbol].digits) / max(1, bid(symbol));
+  case Quote::Gbp:
+    return cents * bid(GBPUSD) / 100000;
+  case Quote::Jpy:
+    return cents * 1000 / max(1, bid(USDJPY));
+  default:
+    return cents;
+  }
+}
 struct Market {
   int bid = 0, spread = 0, volatility = 15, low = 0, high = 0;
   unsigned seed = 0;
@@ -128,16 +142,7 @@ struct Engine {
   }
   // Converts an amount in the symbol's quote currency (cents) to USD cents.
   long long toUsd(int symbol, long long cents) const {
-    switch (specs[symbol].quote) {
-    case Quote::BaseUsd:
-      return cents * pow10(specs[symbol].digits) / max(1, market[symbol].bid);
-    case Quote::Gbp:
-      return cents * market[GBPUSD].bid / 100000;
-    case Quote::Jpy:
-      return cents * 1000 / max(1, market[USDJPY].bid);
-    default:
-      return cents;
-    }
+    return quoteToUsd(symbol, cents, [this](int s) { return market[s].bid; });
   }
   // Quote-currency cents for `points` of movement on `size` hundredths of a lot.
   static long long quoteCents(int symbol, long long points, long long size) {
@@ -215,7 +220,8 @@ struct Engine {
   }
   bool edit(int i, int sl, int tp) {
     auto &v = book().orders;
-    if (i < 0 || i >= int(v.size()) || sl < 0 || tp < 0 || sl > 5000 ||
+    // A negative stop distance locks in profit (break-even and trailing).
+    if (i < 0 || i >= int(v.size()) || sl < -5000 || tp < 0 || sl > 5000 ||
         tp > 5000)
       return false;
     auto &o = v[i];
