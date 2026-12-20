@@ -1,6 +1,7 @@
 #include "VitaMT4Engine/net.hpp"
 #include "VitaMT4Engine/session.hpp"
 #include "analysis.hpp"
+#include "credentials.hpp"
 #include "storage.hpp"
 #ifdef HOST_TEST
 #include "stubs.hpp"
@@ -8,7 +9,11 @@
 #include <psp2/ctrl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/apputil.h>
+#include <psp2/common_dialog.h>
+#include <psp2/ime_dialog.h>
 #include <psp2/notificationutil.h>
+#include <psp2/system_param.h>
 #include <psp2/sysmodule.h>
 #include <psp2/touch.h>
 #include <vita2d.h>
@@ -16,23 +21,29 @@
 #include <cstdarg>
 #include <cstdio>
 using Color = unsigned;
-// Colours are ABGR. teal marks rising prices and red falling ones; the
-// high-contrast theme swaps them for blue and orange, which stay distinct
-// with red-green colour blindness, on a black background.
+// Colours are ABGR. The default theme uses the Astro UX Design System dark
+// tokens (@astrouxds/tokens 1.14): base #101923, surface #1b2d3e, selected
+// #1c3f5e, header #172635, interactive #4dacff, border #2b659b, and the status
+// colours normal #56f000, standby #2dccff, caution #fce83a, serious #ffb302,
+// critical #ff3838, off #a4abb6. Rising prices use the normal green and
+// falling ones the critical red. The high-contrast theme swaps them for blue
+// and orange, which stay distinct with red-green colour blindness.
 struct Theme {
-  Color white, teal, red, gold, muted, navy, panel, focus;
+  Color white, teal, red, gold, muted, navy, panel, focus, header, caution,
+      serious, standby, border;
 };
 constexpr Theme themes[] = {
-    {0xfff3ebe2, 0xffbade35, 0xff8071ff, 0xff50c8ff, 0xffbea591, 0xff26160b,
-     0xff40281a, 0xff59412a},
-    {0xffffffff, 0xffffa040, 0xff0090ff, 0xff00ffff, 0xffd0d0d0, 0xff000000,
-     0xff303030, 0xff806020}};
-Color white, teal, red, gold, muted, navy, panel, focus;
+    {0xffffffff, 0xff00f056, 0xff3838ff, 0xffffac4d, 0xffb6aba4, 0xff231910, 0xff3e2d1b, 0xff5e3f1c, 0xff352617, 0xff3ae8fc, 0xff02b3ff, 0xffffcc2d, 0xff9b652b},
+    {0xffffffff, 0xffffa040, 0xff0090ff, 0xff00ffff, 0xffd0d0d0, 0xff000000, 0xff303030, 0xff806020, 0xff181818, 0xff00ffff, 0xff0090ff, 0xffffff00, 0xff808080}};
+Color white, teal, red, gold, muted, navy, panel, focus, header, caution,
+    serious, standby, border;
 int contrast = 0;
 void applyTheme() {
   auto &t = themes[contrast];
   white = t.white, teal = t.teal, red = t.red, gold = t.gold, muted = t.muted,
-  navy = t.navy, panel = t.panel, focus = t.focus;
+  navy = t.navy, panel = t.panel, focus = t.focus, header = t.header,
+  caution = t.caution, serious = t.serious, standby = t.standby,
+  border = t.border;
 #ifndef HOST_TEST
   vita2d_set_clear_color(navy);
 #endif
@@ -40,6 +51,7 @@ void applyTheme() {
 vita2d_pgf *font;
 static_assert(studyCount - 1 == storage::maxIndicator, "update storage");
 char netStatus[80] = "Network not started";
+int netLink = 0; // 0 off, 1 connecting, 2 connected
 void box(float x, float y, float w, float h, Color c) {
   vita2d_draw_rectangle(x, y, w, h, c);
 }
@@ -50,6 +62,42 @@ void label(int x, int y, Color color, const char *fmt, ...) {
   vsnprintf(s, sizeof s, fmt, args);
   va_end(args);
   vita2d_pgf_draw_text(font, x, y, color, .86f, s);
+}
+// Astro status symbols (12 px): critical is a downward triangle, serious a
+// diamond, caution a square, normal a filled circle, standby a ring and off a
+// small grey circle.
+enum Status { Off, Standby, Normal, Caution, Serious, Critical };
+void symbol(float x, float y, Status st) {
+  switch (st) {
+  case Critical:
+    for (int i = 0; i < 10; i++)
+      box(x + 1 + i / 2.f, y + 1 + i, 10 - i, 1, red);
+    break;
+  case Serious:
+    for (int i = 0; i < 11; i++) {
+      float w = 11 - 2 * abs(i - 5);
+      box(x + 6 - w / 2, y + 1 + i, w, 1, serious);
+    }
+    break;
+  case Caution:
+    box(x + 2, y + 2, 8, 8, caution);
+    break;
+  case Normal:
+    vita2d_draw_fill_circle(x + 6, y + 6, 4, teal);
+    break;
+  case Standby:
+    vita2d_draw_fill_circle(x + 6, y + 6, 5, standby);
+    vita2d_draw_fill_circle(x + 6, y + 6, 3, header);
+    break;
+  default:
+    vita2d_draw_fill_circle(x + 6, y + 6, 3, muted);
+  }
+}
+// A table row: surface colour, or the selected colour with an accent bar.
+void tableRow(float x, float y, float w, float h, bool selected) {
+  box(x, y, w, h, selected ? focus : panel);
+  if (selected)
+    box(x, y, 4, h, gold);
 }
 Engine e;
 int page = 0, sym = 0, frame = 1, zoom = 60, offset = 0, style = 0,
@@ -66,6 +114,10 @@ int tool = 1, cx = 400, cy = 100, anchor = -1, anchorP = 0, price = 0,
     barNo = 0;
 bool bulk = false, saveError = false, summary = false;
 int selected = -1, scope = 0; // drawing being edited; bulk close scope
+creds::Screen cred;
+creds::Env credEnv{"ux0:data/VTRD00001/vault.bin", {}, nullptr};
+bool credOpen = false;
+int textField = -1; // credential field waiting for keyboard text
 const char *basePath = "ux0:data/VTRD00001/practice";
 bool checkpoint() {
   saveError =
@@ -74,6 +126,7 @@ bool checkpoint() {
 }
 void go(int p) {
   drawing = false;
+  credOpen = false;
   anchor = -1;
   bulk = summary = false;
   page = (p + 6) % 6;
@@ -103,7 +156,7 @@ void chart() {
   };
   label(28, 128, white, "%s     %s     %.5f     -%d bars", names[sym],
         periods[frame], v[end - 1].c / 1e5, offset);
-  label(540, 128, teal, "%s   /   %s",
+  label(540, 128, gold, "%s   /   %s",
         style == 0   ? "Candles"
         : style == 1 ? "Line"
                      : "Bars",
@@ -234,7 +287,7 @@ void chart() {
       snprintf(help, sizeof help,
                "%s %.5f   X %s   Triangle tool   Square select   Circle back",
                tools[tool], price / 1e5, anchor >= 0 ? "finish" : "place");
-    label(28, 466, *notice ? gold : teal, "%s", *notice ? notice : help);
+    label(28, 466, *notice ? caution : gold, "%s", *notice ? notice : help);
   }
   auto draw = [&](const Mark &mark, Color c) {
     float x1 = 26 + (mark.a - first + .5f) * dx,
@@ -277,16 +330,36 @@ void chart() {
 }
 void screen() {
   auto &b = e.book();
-  label(24, 34, teal, "VT4    /    PRACTICE %d", e.account + 1);
-  label(320, 34, gold, "SIMULATED    %s",
-        paused || drawing || bulk || summary || page == 2 || manage || confirm
-            ? "PAUSED"
-            : "RUNNING");
-  label(680, 34, white, "Equity  $%.2f", e.equity(b) / 100.);
-  for (int j = 0; j < 6; j++) {
-    box(20 + j * 154, 53, 150, 37, page == j ? focus : panel);
-    label(35 + j * 154, 79, page == j ? teal : white, "%s", tabs[j]);
+  // Astro global status bar: app name and state, monitoring icons, clock.
+  box(0, 0, 960, 44, header);
+  box(0, 44, 960, 1, border);
+  label(18, 30, white, "VITATRADER4");
+  label(170, 30, muted, "PRACTICE %d", e.account + 1);
+  bool running = !(paused || drawing || bulk || summary || page == 2 ||
+                   manage || confirm || credOpen);
+  struct Monitor {
+    const char *name;
+    Status st;
+  } monitors[] = {{"SIM", running ? Normal : Standby},
+                  {"NET", netLink == 2   ? Normal
+                          : netLink == 1 ? Caution
+                                         : Off},
+                  {"SAVE", saveError ? Critical : Normal},
+                  {"ALERT", alert >= 0 ? Serious : Off}};
+  for (int i = 0; i < 4; i++) {
+    symbol(300 + i * 92, 15, monitors[i].st);
+    label(317 + i * 92, 30, white, "%s", monitors[i].name);
   }
+  int day = e.t / 1440 + 1, hour = e.t / 60 % 24, minute = e.t % 60;
+  label(676, 30, muted, "D%d %02d:%02d", day, hour, minute);
+  label(800, 30, white, "$%.2f", e.equity(b) / 100.);
+  // Astro tabs: interactive blue text, selected tab white with a 4 px bar.
+  for (int j = 0; j < 6; j++) {
+    label(35 + j * 154, 78, page == j ? white : gold, "%s", tabs[j]);
+    if (page == j)
+      box(20 + j * 154, 88, 150, 4, gold);
+  }
+  box(0, 92, 960, 1, border);
   if (bulk) {
     const char *scopes[] = {
         "Close every position and cancel all pending orders",
@@ -295,7 +368,7 @@ void screen() {
         "Close and cancel everything on the selected order's symbol"};
     label(50, 200, muted, "Bulk close in practice account %d", e.account + 1);
     for (int i = 0; i < 4; i++) {
-      box(40, 222 + i * 44, 860, 38, i == scope ? focus : panel);
+      tableRow(40, 222 + i * 44, 860, 38, i == scope);
       label(56, 248 + i * 44, i == scope ? gold : white, "%s", scopes[i]);
     }
     label(50, 430, white, "Up / Down   Choose      X   Confirm      Circle   Back");
@@ -339,7 +412,7 @@ void screen() {
     for (int i = 0; i < symbolCount; i++) {
       auto &m = e.market[i];
       int y = 182 + i * 34;
-      box(24, y - 24, 905, 30, i == sym ? focus : panel);
+      tableRow(24, y - 24, 905, 30, i == sym);
       label(38, y, white, "%s", names[i]);
       label(310, y, teal, "%.5f", m.bid / 1e5);
       label(510, y, red, "%.5f", m.ask() / 1e5);
@@ -359,7 +432,7 @@ void screen() {
   } else if (page == 1)
     chart();
   else if (page == 2 || manage) {
-    label(30, 137, teal, "%s    %s    #%d", names[draft.symbol],
+    label(30, 137, white, "%s    %s    #%d", names[draft.symbol],
           types[draft.type], manage ? draft.id : e.nextId);
     label(520, 137, white, "Entry   %.5f",
           (manage ? draft.entry : e.requested(draft)) / 1e5);
@@ -371,32 +444,32 @@ void screen() {
                            "Close / cancel order", "Reverse position"};
     for (int i = 0; i < 6; i++) {
       int y = 181 + i * 44;
-      box(28, y - 28, 885, 38, field == i ? focus : panel);
+      tableRow(28, y - 28, 885, 38, field == i);
       label(44, y, white, "%s", manage ? edits[i] : fields[i]);
       int k = manage ? (i < 2 ? i + 3 : i == 3 ? 6 : 7) : i;
       if (k == 0)
-        label(560, y, teal, "%s", types[draft.type]);
+        label(560, y, gold, "%s", types[draft.type]);
       if (k == 1 || k == 6)
-        label(560, y, teal, "%.2f", (k == 6 ? qty : draft.size) / 100.);
+        label(560, y, gold, "%.2f", (k == 6 ? qty : draft.size) / 100.);
       if (k == 2 && draft.pending())
-        label(560, y, teal, "%d", draft.distance);
+        label(560, y, gold, "%d", draft.distance);
       if (k == 3 || k == 4) {
         int d = k == 3 ? draft.sl : draft.tp;
         if (d)
-          label(560, y, teal, "%d", d);
+          label(560, y, gold, "%d", d);
         else
           label(560, y, gold, "Off");
       }
     }
     if (!manage) {
-      label(30, 426, teal,
+      label(30, 436, muted,
             "Square Trail %d pts   Triangle Expiry %d min   Risk $%.2f   R:R "
             "%.2f",
             draft.trail, draft.pending() ? draft.expiry : 0,
             e.toUsd(draft.symbol, 1LL * draft.sl * draft.size) / 100.,
             draft.sl ? double(draft.tp) / draft.sl : 0.);
     }
-    label(28, 460, gold, "%s",
+    label(28, 470, gold, "%s",
           confirm   ? "X   Confirm practice action      Circle   Back"
           : *notice ? notice
                     : "Up / Down   Field      Left / Right   Change      X   "
@@ -404,9 +477,11 @@ void screen() {
   } else if (page == 3 || page == 4) {
     bool hist = page == 4;
     int n = hist ? b.history.size() : b.orders.size();
-    label(30, 134, muted,
-          "Ticket      Symbol          Type                 Lots          "
-          "Entry             P/L USD         Status");
+    const char *heads[] = {"Ticket", "Symbol", "Type", "Lots",
+                           "Entry",  "P/L USD", "Status"};
+    const int cols[] = {34, 130, 270, 438, 538, 687, 816};
+    for (int i = 0; i < 7; i++)
+      label(cols[i], 134, muted, "%s", heads[i]);
     if (!n)
       label(30, 218, white,
             "No records yet. Open Ticket to practise placing an order.");
@@ -416,7 +491,7 @@ void screen() {
       auto &o = hist ? f->order : b.orders[i];
       long long pnl = hist ? f->cents : e.profit(o);
       int y = 179 + (i - first) * 44;
-      box(24, y - 28, 910, 38, i == row ? focus : panel);
+      tableRow(24, y - 28, 910, 38, i == row);
       label(34, y, white, "%d", o.id);
       label(130, y, white, "%s", names[o.symbol]);
       label(270, y, white, "%s", types[o.type]);
@@ -429,36 +504,123 @@ void screen() {
                           : "Open");
     }
     if (*notice && !hist)
-      label(30, 460, gold, "%s", notice);
+      label(30, 460, caution, "%s", notice);
     else
       label(30, 460, muted, "Up / Down   Browse     %d / %d      %s",
             n ? row + 1 : 0, n,
             hist ? "Triangle   Report" : "X   Manage    Triangle   Bulk close");
+  } else if (credOpen) {
+    label(30, 128, white, "Broker credentials");
+    Status st = cred.unlocked ? Normal : cred.stored ? Standby : Off;
+    symbol(300, 115, st);
+    label(318, 128, muted, "%s",
+          cred.unlocked ? "Unlocked in memory"
+          : cred.stored ? "Saved, locked"
+                        : "Nothing saved");
+    for (int i = 0; i < creds::Count; i++) {
+      int y = 166 + i * 38;
+      tableRow(28, y - 26, 885, 34, cred.field == i);
+      label(44, y, i >= creds::Save ? gold : white, "%s", creds::fieldNames[i]);
+      const char *value = "";
+      if (i == creds::Server)
+        value = cred.server.empty() ? "Not set" : cred.server.c_str();
+      if (i == creds::Login)
+        value = cred.login.empty() ? "Not set" : cred.login.c_str();
+      if (i == creds::Password)
+        value = cred.password.empty() ? "Not set" : "Set (hidden)";
+      if (i == creds::Passphrase)
+        value = cred.passphrase.empty() ? "Not set" : "Set (hidden)";
+      label(400, y, cred.unlocked && i < 2 ? teal : muted, "%s", value);
+    }
+    label(30, 436, *cred.message ? caution : muted, "%s",
+          *cred.message ? cred.message
+                        : "Stored encrypted on this Vita only. Never sent: no "
+                          "broker connection exists.");
+    label(30, 470, gold, "%s",
+          cred.work != creds::Screen::Idle ? "Working..."
+          : cred.confirmForget ? "X again to erase saved credentials   Circle   Cancel"
+          : textField >= 0     ? "Keyboard open"
+                               : "Up / Down   Field      X   Edit / run      Circle   Back");
   } else {
     for (int i = 0; i < 2; i++) {
       auto &a = e.books[i];
-      box(30, 140 + 68 * i, 885, 54, i == e.account ? focus : panel);
+      tableRow(30, 140 + 68 * i, 885, 54, i == e.account);
       label(45, 175 + i * 68, white,
             "Practice %d      Balance $%.2f       Equity $%.2f       Orders %d",
             i + 1, a.balance / 100., e.equity(a) / 100., int(a.orders.size()));
     }
     label(30, 300, gold,
           "X   Switch practice accounts. Autosaves every 60 updates.");
-    label(30, 334, gold, "Square   High-contrast theme: %s",
-          contrast ? "On" : "Off");
+    label(30, 334, gold, "Square   High-contrast theme: %s      Triangle   "
+          "Broker credentials", contrast ? "On" : "Off");
     label(30, 367, white,
           "Simulated USD accounts   /   1:100 leverage   /   Fixed spreads");
     label(30, 415, muted,
           "%s",vt::availability());
     label(30, 450, muted, "%s", netStatus);
   }
-  box(0, 491, 960, 53, panel);
-  label(24, 525, white,
+  box(0, 491, 960, 53, header);
+  box(0, 491, 960, 1, border);
+  label(24, 525, muted,
         "L / R   Tabs       Select   Chart / draw       Start   Exit");
-  if (alert >= 0)
-    label(690, 525, gold, "Alert %s", names[alert]);
-  else
-    label(701, 525, gold, saveError ? "SAVE FAILED" : "OFFLINE ONLY");
+  if (alert >= 0) {
+    symbol(668, 512, Serious);
+    label(686, 525, serious, "Alert %s", names[alert]);
+  } else if (saveError) {
+    symbol(668, 512, Critical);
+    label(686, 525, red, "SAVE FAILED");
+  } else {
+    symbol(668, 512, Off);
+    label(686, 525, muted, "OFFLINE PRACTICE");
+  }
+}
+// Opens the system keyboard for a credential field. Host tests instead call
+// textEntered() themselves.
+void beginText(int field);
+void textEntered(const std::string &text, bool accepted) {
+  if (accepted && textField >= 0)
+    creds::enter(cred, textField, text);
+  textField = -1;
+}
+void credentialInput(unsigned key) {
+  if (cred.work != creds::Screen::Idle || textField >= 0)
+    return;
+  int dy = !!(key & SCE_CTRL_DOWN) - !!(key & SCE_CTRL_UP);
+  if (key & SCE_CTRL_CIRCLE) {
+    if (cred.confirmForget)
+      cred.confirmForget = false;
+    else
+      credOpen = false;
+    return;
+  }
+  if (dy) {
+    cred.field = (cred.field + dy + creds::Count) % creds::Count;
+    cred.confirmForget = false;
+  }
+  if (!(key & SCE_CTRL_CROSS))
+    return;
+  switch (cred.field) {
+  case creds::Save:
+    cred.work = creds::Screen::Saving;
+    cred.message = "";
+    break;
+  case creds::Unlock:
+    if (cred.passphrase.empty())
+      cred.message = "Enter the passphrase first";
+    else {
+      cred.work = creds::Screen::Unlocking;
+      cred.message = "";
+    }
+    break;
+  case creds::Forget:
+    if (cred.confirmForget)
+      creds::forget(cred, credEnv.path);
+    else
+      cred.confirmForget = true;
+    break;
+  default:
+    beginText(cred.field);
+  }
 }
 // Fires price alerts whose level the latest M1 bar touched. Each alert fires
 // once and is then removed. Returns the last symbol that fired, or -1.
@@ -506,6 +668,10 @@ void input(unsigned key) {
     }
     if (x || (key & SCE_CTRL_CIRCLE))
       go(3);
+    return;
+  }
+  if (credOpen) {
+    credentialInput(key);
     return;
   }
   if (summary) {
@@ -689,8 +855,77 @@ void input(unsigned key) {
   else if (key & SCE_CTRL_SQUARE) {
     contrast = 1 - contrast;
     applyTheme();
+  } else if (key & SCE_CTRL_TRIANGLE) {
+    credOpen = true;
+    cred.field = 0;
+    cred.message = "";
+    cred.stored = vt::vault::load(credEnv.path).has_value();
   }
 }
+#ifdef HOST_TEST
+void beginText(int field) { textField = field; }
+#else
+SceWChar16 imeTitle[64], imeInitial[130], imeBuffer[130];
+void beginText(int field) {
+  bool secret = field == creds::Password || field == creds::Passphrase;
+  const char *title = creds::fieldNames[field];
+  int i = 0;
+  for (; title[i] && i < 63; i++)
+    imeTitle[i] = SceWChar16(title[i]);
+  imeTitle[i] = 0;
+  const std::string &init = field == creds::Server  ? cred.server
+                            : field == creds::Login ? cred.login
+                                                    : std::string();
+  for (i = 0; i < int(init.size()) && i < 129; i++)
+    imeInitial[i] = SceWChar16((unsigned char)init[i]);
+  imeInitial[i] = 0;
+  memset(imeBuffer, 0, sizeof imeBuffer);
+  SceImeDialogParam param;
+  sceImeDialogParamInit(&param);
+  param.type = field == creds::Login ? SCE_IME_TYPE_NUMBER : SCE_IME_TYPE_DEFAULT;
+  param.option = SCE_IME_OPTION_NO_AUTO_CAPITALIZATION |
+                 (secret ? SCE_IME_OPTION_NO_ASSISTANCE : 0);
+  param.textBoxMode = secret ? SCE_IME_DIALOG_TEXTBOX_MODE_PASSWORD
+                             : SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR;
+  param.title = imeTitle;
+  param.maxTextLength = field == creds::Server ? 64 : field == creds::Login ? 19 : 128;
+  param.initialText = imeInitial;
+  param.inputTextBuffer = imeBuffer;
+  if (sceImeDialogInit(&param) >= 0)
+    textField = field;
+  else
+    cred.message = "Keyboard unavailable";
+}
+// Polls the keyboard; converts its UTF-16 text to UTF-8 and wipes buffers.
+void pollText() {
+  if (textField < 0 ||
+      sceImeDialogGetStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED)
+    return;
+  SceImeDialogResult result{};
+  sceImeDialogGetResult(&result);
+  std::string text;
+  for (int i = 0; i < 129 && imeBuffer[i]; i++) {
+    unsigned c = imeBuffer[i];
+    if (c >= 0xd800 && c < 0xdc00 && imeBuffer[i + 1] >= 0xdc00 &&
+        imeBuffer[i + 1] < 0xe000)
+      c = 0x10000 + ((c - 0xd800) << 10) + (imeBuffer[++i] - 0xdc00);
+    if (c < 0x80)
+      text += char(c);
+    else if (c < 0x800)
+      text += char(0xc0 | c >> 6), text += char(0x80 | (c & 63));
+    else if (c < 0x10000)
+      text += char(0xe0 | c >> 12), text += char(0x80 | ((c >> 6) & 63)),
+          text += char(0x80 | (c & 63));
+    else
+      text += char(0xf0 | c >> 18), text += char(0x80 | ((c >> 12) & 63)),
+          text += char(0x80 | ((c >> 6) & 63)), text += char(0x80 | (c & 63));
+  }
+  sceImeDialogTerm();
+  memset(imeBuffer, 0, sizeof imeBuffer);
+  textEntered(text, result.button == SCE_IME_DIALOG_BUTTON_ENTER);
+  std::fill(text.begin(), text.end(), '\0');
+}
+#endif
 #ifndef HOST_TEST
 int main() {
   vita2d_init();
@@ -702,6 +937,20 @@ int main() {
   applyTheme();
   sceIoMkdir("ux0:data/VTRD00001", 0777);
   sceSysmoduleLoadModule(SCE_SYSMODULE_NOTIFICATION_UTIL);
+  {
+    SceAppUtilInitParam init{};
+    SceAppUtilBootParam boot{};
+    sceAppUtilInit(&init, &boot);
+    SceCommonDialogConfigParam config;
+    sceCommonDialogConfigParamInit(&config);
+    sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG,
+                                (int *)&config.language);
+    sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON,
+                                (int *)&config.enterButtonAssign);
+    sceCommonDialogSetConfigParam(&config);
+  }
+  credEnv.binding = vt::vitaBinding();
+  credEnv.random = vt::vitaRandom;
   sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
   sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,
                            SCE_TOUCH_SAMPLING_STATE_START);
@@ -727,6 +976,7 @@ int main() {
   for (unsigned netPoll = 0;; netPoll++) {
     if (net.ready() && netPoll % 120 == 0) {
       auto link = net.link();
+      netLink = link == vt::Link::Up ? 2 : link == vt::Link::Connecting;
       if (link == vt::Link::Up)
         snprintf(netStatus, sizeof netStatus, "Wi-Fi connected  %s",
                  net.address().c_str());
@@ -786,6 +1036,9 @@ int main() {
     } else
       held = 0;
     last = pad.buttons;
+    pollText();
+    if (textField >= 0) // the system keyboard has the controls
+      key = 0;
     if (quitting) {
       if ((key & SCE_CTRL_CROSS) && checkpoint())
         break;
@@ -798,7 +1051,7 @@ int main() {
     else if (key)
       input(key);
     if (!quitting && !drawing && !bulk && !summary && !paused && page != 2 &&
-        !manage && ++timer >= 60) {
+        !manage && !credOpen && ++timer >= 60) {
       e.advance();
       int hit = checkAlerts();
       if (hit >= 0)
@@ -817,7 +1070,11 @@ int main() {
     else
       screen();
     vita2d_end_drawing();
+    vita2d_common_dialog_update();
     vita2d_swap_buffers();
+    // Key derivation takes a moment, so it runs after "Working..." is shown.
+    if (cred.work != creds::Screen::Idle)
+      creds::perform(cred, credEnv, sceKernelGetProcessTimeWide() / 1000);
   }
   vita2d_wait_rendering_done();
   vita2d_free_pgf(font);

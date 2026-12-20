@@ -1,10 +1,11 @@
-VitaTrader4 0.5 build results, 2026-12-17 (macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
+VitaTrader4 0.6 build results, 2026-12-17 (macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
 
 Host tests (clang++ -std=c++17 -Wall -Wextra -Werror, AddressSanitizer + UBSan):
 test PASS
-controls PASS (all 12 studies on all 9 periods, multi-drawing edit, alerts, contrast theme)
+controls PASS (all 12 studies on all 9 periods, multi-drawing edit, alerts, contrast theme, credential form)
 regression PASS
 studytest PASS
+credtest PASS (validation, save, unlock, throttle, device binding, forget)
 features PASS (USD conversion, bulk close, reverse, 0.4 save migration)
 net PASS
 vault and reconnect PASS

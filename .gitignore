@@ -7,3 +7,4 @@ __pycache__/
 testslot.*
 result.csv
 vaulttest.bin*
+preview/

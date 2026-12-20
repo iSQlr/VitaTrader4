@@ -2,8 +2,8 @@
 set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for t in test controls regression studytest features; do
- g++ -O1 -Wall -Wextra -Werror -std=c++17 -D_GLIBCXX_ASSERTIONS -fsanitize=address,undefined -no-pie "$t.cpp" VitaMT4Engine/session.cpp -o "$work/$t"
+for t in test controls regression studytest features credtest; do
+ g++ -O1 -Wall -Wextra -Werror -std=c++17 -D_GLIBCXX_ASSERTIONS -DHOST_TEST -fsanitize=address,undefined -no-pie "$t.cpp" VitaMT4Engine/session.cpp VitaMT4Engine/vault.cpp -lcrypto -o "$work/$t"
  (cd "$work" && ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "./$t")
  echo "$t PASS"
 done

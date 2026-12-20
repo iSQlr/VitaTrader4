@@ -1,4 +1,6 @@
+#ifndef HOST_TEST
 #define HOST_TEST
+#endif
 #include "main.cpp"
 #include <cassert>
 #include <random>
@@ -101,4 +103,46 @@ int main() {
   go(5);
   input(SCE_CTRL_SQUARE);
   assert(contrast == 0 && navy == themes[0].navy);
+  // Credential form: opens from Accounts, keyboard text fills fields.
+  remove("controls-vault.bin");
+  credEnv = {"controls-vault.bin", {1, 2, 3}, nullptr};
+  go(5);
+  input(SCE_CTRL_TRIANGLE);
+  assert(credOpen && !cred.stored);
+  cred = creds::Screen{};
+  screen();
+  input(SCE_CTRL_CROSS);
+  assert(textField == creds::Server);
+  input(SCE_CTRL_DOWN); // ignored while the keyboard is open
+  assert(cred.field == 0);
+  textEntered("Exness-MT4Real", true);
+  assert(cred.server == "Exness-MT4Real" && textField < 0);
+  input(SCE_CTRL_DOWN);
+  input(SCE_CTRL_CROSS);
+  textEntered("abc", false); // cancelled
+  assert(cred.login.empty());
+  for (int i = 0; i < 4; i++)
+    input(SCE_CTRL_DOWN);
+  assert(cred.field == creds::Unlock);
+  input(SCE_CTRL_CROSS);
+  assert(cred.work == creds::Screen::Idle && *cred.message); // no passphrase
+  input(SCE_CTRL_DOWN);
+  input(SCE_CTRL_CROSS);
+  assert(cred.confirmForget);
+  screen();
+  input(SCE_CTRL_CIRCLE);
+  assert(!cred.confirmForget && credOpen);
+  input(SCE_CTRL_UP);
+  input(SCE_CTRL_UP);
+  input(SCE_CTRL_CROSS);
+  assert(cred.work == creds::Screen::Saving);
+  screen();
+  input(SCE_CTRL_CIRCLE); // busy: ignored until the work runs
+  assert(credOpen);
+  cred.work = creds::Screen::Idle;
+  input(SCE_CTRL_CIRCLE);
+  assert(!credOpen);
+  input(SCE_CTRL_TRIANGLE);
+  go(0);
+  assert(!credOpen);
 }
