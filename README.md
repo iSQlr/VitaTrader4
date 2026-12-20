@@ -1,48 +1,111 @@
-# VitaTrader4 0.6 with VitaMT4Engine development source
+# VitaTrader4 0.7
 
-This is a partial, offline implementation. No release VPK is included. No broker authentication, network quotes or real execution exist in this tree. Do not enter credentials. All values and orders use synthetic data.
+A trading app for the PS Vita with two separate modes:
 
-## Internal build
+- **OANDA**: signs in to your OANDA v20 account directly from the Vita over HTTPS, with no PC, bridge or hosted terminal. Live prices, the account summary, chart candles, open trades, pending orders and history come from OANDA. Orders, stop loss and take profit changes, closes and cancels go to OANDA. This build **sends orders only to fxPractice (demo) accounts**. A live fxTrade account can sign in read-only, to check prices and balances.
+- **Practice simulator**: the offline simulator from earlier versions, with synthetic prices. It shows whenever you are signed out of OANDA, and the header always says which mode you are in.
 
-Install VitaSDK, libcurl with WebSockets (the VitaSDK package is built on mbedTLS, which is now linked), zstd, OpenSSL, CMake and libvita2d with dependencies. Export VITASDK and include its bin folder in PATH. The internal target uses VTRD00001, the same ID as 0.2.
+**Not MT4.** VitaTrader4 does not connect to Exness or any MetaTrader 4 server. MetaQuotes publishes no client interface for MT4, so the app uses OANDA's public, documented REST API instead.
 
-    cmake -S . -B build
-    cmake --build build
-    unzip -t build/VitaTrader4.vpk
+**Not yet run on a Vita.** Everything below has been tested on a Mac only (see BUILD-RESULTS.txt). Treat 0.7 as a demo-account build until it has been checked on hardware.
 
-Install Python 3 with websockets 16, libcurl development headers with WSS support (tested with 8.14.1), Linux g++, OpenSSL development headers, openssl and coreutils. Run the host suite in a temporary directory. studytest.cpp checks each indicator against hand-computed values. The regression test creates and removes testslot.a, testslot.b and result.csv.
-
-    bash verify.sh
-
-The build log records the internal cross-build and host results. Host tests use graphics stubs. No physical device validation of launch, rendering, sleep, storage, touch or analog input has occurred. Leak detection was disabled due to host restrictions.
+![Markets](docs/screenshots/markets.png)
+![Chart](docs/screenshots/chart.png)
+![OANDA sign-in](docs/screenshots/oanda-sign-in.png)
 
 ## Look
 
-The interface follows the Astro UX Design System dark theme, using the colour tokens from @astrouxds/tokens 1.14: base #101923, surfaces #1b2d3e, selected rows #1c3f5e with an accent bar, interactive blue #4dacff and the Astro status colours. A global status bar shows the app name, practice account, Astro status symbols for SIM, NET, SAVE and ALERT (circle normal, ring standby, square caution, diamond serious, downward triangle critical), the simulated clock and equity. Tabs are blue text with a 4 px bar under the selected tab. Rising prices use the Astro normal green and falling prices the critical red. The system PGF font replaces Astro's Roboto.
+The app is drawn with the **Astro UI kit** (vendored in `third_party/astro`, MIT), the kit VitaStream uses. That gives it VitaStream's look:
 
-tools/preview.cpp and tools/preview.py render every screen to PNG on the host for layout checks; text uses a system font, so spacing is approximate.
+- dusk background with the Figtree font
+- L/R tabs with a pill under the current tab, and the clock and battery in the header
+- rounded cards and lists, where the focused row lifts
+- PlayStation button glyphs in the footer; tap a glyph to press that button
+- a system-style confirm dialog and toasts
 
-## Controls and scope
+Touch works throughout: tap tabs, rows and hints, swipe between tabs, and drag the chart to pan.
 
-- L/R or touch a tab to navigate. Start and X saves and exits. Two alternating checksummed snapshots in ux0:data/VTRD00001 preserve quotes, chart settings, marks, accounts and history. Automatic save every 60 simulated minutes. Binary saves are specific to this ABI. Saves from 0.3 and 0.4 are upgraded on load; the three new symbols start with fresh history.
-- Quotes uses Up/Down for symbol, X for chart, Square for ticket and Triangle for pause. Six symbols: EURUSD, GBPUSD, AUDUSD, USDCAD, USDCHF and EURGBP. Touch a quote to chart it.
-- Chart supports drag and horizontal pinch, left stick pan and right stick vertical zoom. X cycles periods, Square styles, Triangle cycles twelve studies. MN30 is fixed at 30 days. Price overlays: SMA 20, Bollinger Bands 20/2, EMA 20 and Parabolic SAR 0.02/0.2. Lower pane: RSI 14, MACD 12/26/9 with signal and histogram, ATR 14, Stochastic 14/3/3 with %D, CCI 20, Williams %R 14 and Momentum 14 (MT4 ratio form), with reference levels. RSI and ATR use Wilder smoothing, EMAs are seeded with an SMA, and bands use population deviation as MT4 does. ATR and MACD are in points. Study history is limited to retained bars, so warm-up bars are left blank. Entry, initial stop and target lines appear when in view.
-- Select opens chart or drawing mode. Use arrows to move the cursor and X to set a point. Trend, rectangle and Fibonacci take two points. Each instrument and period keeps up to 8 drawings. Triangle cycles the tool. Square selects the next drawing (highlighted white), then none; with one selected, X redraws it and Triangle deletes it. Circle leaves. An alert line is labelled ALERT, fires once when price touches it, then is removed, and also sends a Vita system notification (not yet verified on hardware).
-- Ticket uses arrows for fields and values. Square cycles trailing distance and Triangle cycles pending expiry. A trail activates after reaching its distance in profit. Zero disables a level or expiry. Displayed risk is stop distance times size, converted to USD. Zero without a stop means undefined risk. Submit then X again confirms.
-- Positions opens a position with X to edit levels, close part of it, close it, or reverse it (close and open the same size the other way with the same stop and target; if margin rejects the new order the close still stands and a notice says so). Triangle opens bulk close: everything, profitable positions, losing positions, or everything on the highlighted order's symbol.
-- History uses Triangle for a summary and cumulative realised P/L, Square there to write practice1.csv or practice2.csv in the data directory. Last 100 exits or cancellations only. Windows use simulated minutes. Accounts switches between two practice accounts with X. Triangle there opens Broker credentials. Square turns on a high-contrast theme: black background, blue for rising and orange for falling (distinct with red-green colour blindness), and hollow falling candles so direction does not rely on colour.
-- Both accounts use synthetic fixed spreads, 100000 units per lot and 1:100 leverage. A warning below 100% and forced closure at 50% margin level are simulator choices. P/L and margin are converted to USD: USDCAD and USDCHF through their own rate, EURGBP through GBPUSD (margin through EURUSD). No swaps, fees or slippage. One simulated minute per 60 active frames.
+## Signing in to OANDA
 
-## Artwork
+1. Open a free practice account at oanda.com.
+2. In OANDA's account portal, open **Manage API Access** and generate a personal access token. The same token works for v20.
+3. Get the token onto the Vita, either way:
+   - **Recommended:** put the token on the first line of a text file and copy it to `ux0:data/VTRD00001/token.txt` (for example with VitaShell's FTP). On the Vita, open **Account**, press **△ OANDA sign-in**, then choose **Import token file**. The file is overwritten and deleted after it is read.
+   - Or choose **API token** and type it with the system keyboard.
+4. Leave **Environment** on fxPractice and choose **Sign in**. **Account ID** can stay blank: the token's first account is used and filled in.
+5. Optional: set a **Passphrase** (6+ characters) and choose **Save to vault**. The environment, account ID and token are encrypted with AES-256-GCM. The key is derived from your passphrase with PBKDF2, and the vault is bound to this Vita's ID. Next time, enter the passphrase, choose **Unlock vault**, then **Sign in**.
 
-art/make_art.py draws the bubble icon, LiveArea background and startup image from the app palette and writes the 8-bit palette PNGs the Vita needs. It requires Pillow and macOS system fonts.
+Check that OANDA accepts clients from your country before opening an account.
+
+### How the connection behaves
+
+- **Polling:** prices refresh about once a second; the account, trades and orders every 3 seconds; the open chart's candles every 15 seconds.
+- **Trust:** every request goes over TLS, checked against the bundled Mozilla CA list (`assets/cacert.pem`). The client never follows redirects.
+- **Connection loss:** the app reconnects with a randomised backoff from 1 s up to 60 s. It waits while Wi-Fi is off. If OANDA refuses the token, it stops trying until you sign in again.
+- **Orders are never resent:**
+  - Every order carries a client ID.
+  - If the reply is lost, the app looks the order up by that ID once and reports what OANDA has.
+  - If even that is unknown, it tells you to check open trades before trying again.
+- **Bulk close:** on OANDA, "Close several" closes one matching trade per press, so each close is confirmed separately.
+- **Practice-only tools:** the drawing tools and the History report use the simulator's bar numbering, so they apply to the practice chart only.
+
+## Controls
+
+- **Everywhere:** L/R or tap a tab to switch pages. Start opens the save-and-exit dialog.
+- **Markets:** Up/Down picks a symbol, ✕ opens its chart, □ opens a new order. △ pauses the simulator, or refreshes history on OANDA. There are six symbols: EUR/USD, GBP/USD, AUD/USD, USD/CAD, USD/CHF and EUR/GBP.
+- **Chart:**
+  - Left/Right pans and Up/Down zooms; you can also drag, or use the right stick.
+  - ✕ cycles the period (M1 to monthly), □ the style, and △ the twelve indicators: SMA, Bollinger Bands, EMA, Parabolic SAR, RSI, MACD, ATR, Stochastic, CCI, Williams %R and Momentum.
+  - On the practice chart, Select opens the drawing tools: level, vertical, trend, rectangle, Fibonacci and price alert.
+- **Trade:**
+  - Up/Down moves between fields and Left/Right changes them: order type, volume in lots, entry gap for pending orders, and stop loss and take profit in points.
+  - □ cycles the trailing stop and △ cycles the pending-order expiry.
+  - The last row asks for confirmation before anything is sent.
+  - On OANDA, 0.01 lots is 1,000 units. Stop and target are sent as prices worked out from the current quote.
+- **Positions:** ✕ manages a trade: change its stop loss and take profit, close part or all of it, or cancel a pending order. Reverse is practice-only. △ closes several at once.
+- **History:** closed trades. In practice mode, △ opens the report and CSV export.
+- **Account:** OANDA status, and the practice accounts. ✕ switches practice account, □ toggles high contrast (blue rises, orange falls, hollow falling candles).
+
+## Build
+
+Vita (VitaSDK, with its libcurl, mbedTLS, OpenSSL, SDL2, SDL2_ttf, FreeType and HarfBuzz packages):
+
+    cmake -S . -B build && cmake --build build      # build/VitaTrader4.vpk
+
+Desktop preview (macOS or Linux; SDL2, SDL2_ttf, libcurl and OpenSSL). It runs the real UI, and can sign in to OANDA from the desktop:
+
+    cmake -S . -B build-desktop -DVT_DESKTOP=ON && cmake --build build-desktop
+    ASTRO_ASSETS=third_party/astro build-desktop/vt4
+    # screenshots: ASTRO_SHOT=1 VT_PAGE=0..8 VT_SHOT=out.png build-desktop/vt4
+
+Host tests run under AddressSanitizer and UBSan. They include:
+
+- the JSON reader and the OANDA client and session, against a scripted fake server
+- the UI driving OANDA flows (sign in, send an order, edit, close, read-only live)
+- libcurl against a local fake OANDA server
+- one verified-TLS request to api-fxpractice.oanda.com with a dummy token, which OANDA refuses with a 401
+- the earlier simulator, vault and indicator suites
+
+Run them with:
+
+    ./verify.sh            # VT_OFFLINE=1 skips the internet check
+
+## Files
+
+- `VitaMT4Engine/json.*`: strict JSON reader
+- `VitaMT4Engine/oanda.*`: OANDA v20 requests and responses; no I/O
+- `VitaMT4Engine/https.*`: the libcurl transport
+- `VitaMT4Engine/broker.*`: the background session, on its own thread
+- `credentials.hpp`: the sign-in form and vault actions
+- `main.cpp`: the UI
+- `third_party/astro`: the Astro UI kit. Its licences ship in the VPK under `assets/`.
+- `assets/cacert.pem`: the Mozilla CA certificate list (MPL 2.0, via curl.se)
 
 ## Open work
 
-Direct Exness MT4 access requires a compatible standalone client implementation and verification against an eligible server. Do not substitute generic prices or a hosted terminal. Before live enablement verify demo identity, quotes, order lifecycle, rejection, reconnect and duplicate protection. No real-money test is authorised by this build.
-
-The Vita network stack is now initialised at launch and its status appears on the Accounts tab. No broker traffic is sent.
-
-- Broker credentials (Accounts, Triangle) has fields for server, login, password and passphrase, entered with the system keyboard (password mode for secrets). Save to vault encrypts them into ux0:data/VTRD00001/vault.bin with the passphrase and this Vita's ID, then clears the password and passphrase from memory. Unlock vault decrypts them into memory; three wrong passphrases start an increasing wait. Forget erases the file after a second X. Nothing is sent anywhere: there is no broker connection.
-
-Also outstanding are broker discovery, real history and physical-device validation. A larger-text mode is not included because the built-in PGF font layout is fixed-size.
+- Run on a Vita:
+  - start-up, rendering, the IME keyboard, touch
+  - the network thread and TLS through mbedTLS, sleep and resume
+  - a full order cycle on an fxPractice account
+- Live (fxTrade) trading stays off until demo trading has been verified on hardware.
+- Streaming prices (OANDA's pricing stream), more instruments, and JPY pairs (3-decimal prices).

@@ -1,4 +1,9 @@
 #pragma once
+// Button bits for host tests and the desktop preview, where psp2/ctrl.h is
+// absent. The values only need to be distinct; main.cpp never relies on the
+// Vita's own numbering.
+#include <cstring>
+#include <curl/curl.h>
 enum Buttons {
   SCE_CTRL_UP = 1,
   SCE_CTRL_DOWN = 2,
@@ -10,36 +15,6 @@ enum Buttons {
   SCE_CTRL_RTRIGGER = 128,
   SCE_CTRL_SELECT = 256,
   SCE_CTRL_TRIANGLE = 512,
-  SCE_CTRL_SQUARE = 1024
+  SCE_CTRL_SQUARE = 1024,
+  SCE_CTRL_START = 2048
 };
-struct vita2d_pgf {};
-#ifdef HOST_PREVIEW
-// Records draw calls so tools/preview.py can render a screen on the host.
-#include <cstdio>
-inline FILE *previewOut = nullptr;
-inline void vita2d_draw_rectangle(float x, float y, float w, float h,
-                                  unsigned c) {
-  if (previewOut)
-    fprintf(previewOut, "R %g %g %g %g %u\n", x, y, w, h, c);
-}
-inline void vita2d_draw_fill_circle(float x, float y, float r, unsigned c) {
-  if (previewOut)
-    fprintf(previewOut, "C %g %g %g %u\n", x, y, r, c);
-}
-inline void vita2d_draw_line(float x0, float y0, float x1, float y1,
-                             unsigned c) {
-  if (previewOut)
-    fprintf(previewOut, "L %g %g %g %g %u\n", x0, y0, x1, y1, c);
-}
-inline void vita2d_pgf_draw_text(vita2d_pgf *, int x, int y, unsigned c,
-                                 float scale, const char *text) {
-  if (previewOut)
-    fprintf(previewOut, "T %d %d %u %g %s\n", x, y, c, scale, text);
-}
-#else
-inline void vita2d_draw_rectangle(float, float, float, float, unsigned) {}
-inline void vita2d_draw_fill_circle(float, float, float, unsigned) {}
-inline void vita2d_draw_line(float, float, float, float, unsigned) {}
-inline void vita2d_pgf_draw_text(vita2d_pgf *, int, int, unsigned, float,
-                                 const char *) {}
-#endif

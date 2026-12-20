@@ -25,6 +25,9 @@ int main() {
   std::mt19937 rng(123);
   for (int i = 0; i < 25000; i++) {
     input(1u << (rng() % 11));
+    if (textField >= 0) // no keyboard on the host: cancel it
+      textEntered("", false);
+    cred.work = creds::Screen::Idle;
     if (!paused && page != 2 && !manage) {
       e.advance();
       input(0);
@@ -96,36 +99,51 @@ int main() {
   contrast = 0;
   applyTheme();
   input(SCE_CTRL_SQUARE);
-  assert(contrast == 1 && white == themes[1].white);
+  assert(contrast == 1 && as_theme_mode() == AS_MODE_OLED);
   style = 0;
   go(1);
   screen();
   go(5);
   input(SCE_CTRL_SQUARE);
-  assert(contrast == 0 && navy == themes[0].navy);
+  assert(contrast == 0 && as_theme_mode() == AS_MODE_DUSK);
   // Credential form: opens from Accounts, keyboard text fills fields.
   remove("controls-vault.bin");
-  credEnv = {"controls-vault.bin", {1, 2, 3}, nullptr};
+  credEnv = {"controls-vault.bin", "controls-token.txt", {1, 2, 3}, nullptr};
   go(5);
   input(SCE_CTRL_TRIANGLE);
   assert(credOpen && !cred.stored);
   cred = creds::Screen{};
   screen();
-  input(SCE_CTRL_CROSS);
-  assert(textField == creds::Server);
-  input(SCE_CTRL_DOWN); // ignored while the keyboard is open
-  assert(cred.field == 0);
-  textEntered("Exness-MT4Real", true);
-  assert(cred.server == "Exness-MT4Real" && textField < 0);
+  input(SCE_CTRL_CROSS); // environment toggles
+  assert(cred.live && textField < 0);
+  input(SCE_CTRL_LEFT);
+  assert(!cred.live);
   input(SCE_CTRL_DOWN);
   input(SCE_CTRL_CROSS);
+  assert(textField == creds::Account);
+  input(SCE_CTRL_DOWN); // ignored while the keyboard is open
+  assert(cred.field == creds::Account);
+  textEntered("101-004-1234567-001", true);
+  assert(cred.account == "101-004-1234567-001" && textField < 0);
+  input(SCE_CTRL_CROSS);
+  textEntered("101-x", true); // refused
+  assert(cred.account == "101-004-1234567-001" && !cred.message.empty());
+  input(SCE_CTRL_DOWN);
+  input(SCE_CTRL_CROSS);
+  assert(textField == creds::Token);
   textEntered("abc", false); // cancelled
-  assert(cred.login.empty());
-  for (int i = 0; i < 4; i++)
-    input(SCE_CTRL_DOWN);
+  assert(cred.token.empty());
+  input(SCE_CTRL_RIGHT); // right column
   assert(cred.field == creds::Unlock);
   input(SCE_CTRL_CROSS);
-  assert(cred.work == creds::Screen::Idle && *cred.message); // no passphrase
+  assert(cred.work == creds::Screen::Idle && !cred.message.empty()); // no passphrase
+  input(SCE_CTRL_UP);
+  input(SCE_CTRL_UP);
+  assert(cred.field == creds::SignIn);
+  input(SCE_CTRL_CROSS); // no broker in this test
+  assert(cred.message.find("not available") != std::string::npos);
+  input(SCE_CTRL_DOWN);
+  input(SCE_CTRL_DOWN);
   input(SCE_CTRL_DOWN);
   input(SCE_CTRL_CROSS);
   assert(cred.confirmForget);

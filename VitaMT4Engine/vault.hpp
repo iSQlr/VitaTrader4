@@ -18,12 +18,12 @@ public:
   bool empty() const { return s.empty(); }
 };
 struct Credential {
-  std::string server; // exact broker server label
-  std::uint64_t login = 0;
-  Secret password;
+  std::string server;  // broker environment ("practice" or "live")
+  std::string account; // broker account ID, e.g. 101-004-1234567-001
+  Secret password;     // API token
 };
 // Sealed file layout (all integers little-endian):
-//   "VTV1" | u32 iterations | 16 salt | 12 nonce | u32 length | ciphertext | 16 tag
+//   "VTV2" | u32 iterations | 16 salt | 12 nonce | u32 length | ciphertext | 16 tag
 // Key = PBKDF2-HMAC-SHA256(passphrase, salt, iterations), 32 bytes.
 // Cipher = AES-256-GCM; additional data = header bytes + device binding.
 namespace vault {

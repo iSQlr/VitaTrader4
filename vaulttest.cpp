@@ -15,8 +15,8 @@ int main() {
   using vault::Error;
   constexpr std::uint32_t it = 10000; // fast for tests
   Credential c;
-  c.server = "Exness-MT4Trial7";
-  c.login = 123456789;
+  c.server = "practice";
+  c.account = "101-004-1234567-001";
   c.password = Secret("pa ss\x01\xffword");
   Secret pin("246810"), wrong("246811");
   vault::Bytes dev{1, 2, 3, 4}, other{1, 2, 3, 5};
@@ -26,10 +26,10 @@ int main() {
   // Ciphertext must not contain the password or server in clear.
   std::string raw(sealed->begin(), sealed->end());
   assert(raw.find("ss\x01") == std::string::npos);
-  assert(raw.find("Exness") == std::string::npos);
+  assert(raw.find("101-004") == std::string::npos);
   auto back = vault::open(*sealed, pin, dev, &e);
   assert(back && e == Error::None && back->server == c.server &&
-         back->login == c.login &&
+         back->account == c.account &&
          back->password.reveal() == c.password.reveal());
   // Same input seals differently each time (fresh salt and nonce).
   assert(*vault::seal(c, pin, dev, rng, it) != *sealed);
@@ -56,6 +56,13 @@ int main() {
   Credential blank = c;
   blank.password = Secret();
   assert(!vault::seal(blank, pin, dev, rng, it, &e) && e == Error::Weak);
+  Credential noAccount = c;
+  noAccount.account.clear();
+  assert(!vault::seal(noAccount, pin, dev, rng, it, &e) && e == Error::Weak);
+  // A 0.6 (VTV1) vault is refused as a format error, not opened.
+  auto old = *sealed;
+  old[3] = '1';
+  assert(!vault::open(old, pin, dev, &e) && e == Error::Format);
   assert(!vault::seal(c, pin, dev, brokenRng, it, &e) && e == Error::Crypto);
   assert(!vault::seal(c, pin, dev, rng, 5, &e) && e == Error::Format);
   assert(!vault::seal(c, pin, {}, rng, it, &e) && e == Error::Crypto);

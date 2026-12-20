@@ -8,3 +8,8 @@ testslot.*
 result.csv
 vaulttest.bin*
 preview/
+vt4-desktop-*
+uitest-*
+controls-*
+credtest*.bin
+build-desktop/

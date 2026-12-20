@@ -58,25 +58,26 @@ std::optional<Bytes> seal(const Credential &c, const Secret &pass,
                           const Bytes &binding, Random random,
                           std::uint32_t iter, Error *error) {
   fail(error, Error::None);
-  if (pass.reveal().size() < minPassphrase || c.server.empty() || !c.login ||
+  if (pass.reveal().size() < minPassphrase || c.server.empty() || c.account.empty() ||
       c.password.empty())
     return fail(error, Error::Weak), std::nullopt;
   if (binding.empty())
     return fail(error, Error::Crypto), std::nullopt;
   if (iter < minIterations || iter > maxIterations)
     return fail(error, Error::Format), std::nullopt;
-  // Plaintext: u32 server length | server | u64 login | password
+  // Plaintext: u32 server length | server | u32 account length | account |
+  // password
   Wiped plain;
   put32(plain, std::uint32_t(c.server.size()));
   plain.insert(plain.end(), c.server.begin(), c.server.end());
-  for (int i = 0; i < 8; i++)
-    plain.push_back(std::uint8_t(c.login >> (8 * i)));
+  put32(plain, std::uint32_t(c.account.size()));
+  plain.insert(plain.end(), c.account.begin(), c.account.end());
   auto &pw = c.password.reveal();
   plain.insert(plain.end(), pw.begin(), pw.end());
   if (plain.size() > maxPayload)
     return fail(error, Error::Format), std::nullopt;
 
-  Bytes out{'V', 'T', 'V', '1'};
+  Bytes out{'V', 'T', 'V', '2'};
   put32(out, iter);
   out.resize(8 + saltLen + nonceLen);
   if (!random(out.data() + 8, saltLen + nonceLen))
@@ -116,7 +117,7 @@ std::optional<Credential> open(const Bytes &in, const Secret &pass,
   if (binding.empty())
     return fail(error, Error::Crypto), std::nullopt;
   if (in.size() < headerLen + tagLen || in[0] != 'V' || in[1] != 'T' ||
-      in[2] != 'V' || in[3] != '1')
+      in[2] != 'V' || in[3] != '2')
     return fail(error, Error::Format), std::nullopt;
   std::uint32_t iter = get32(&in[4]), len = get32(&in[headerLen - 4]);
   if (iter < minIterations || iter > maxIterations || len > maxPayload ||
@@ -145,16 +146,19 @@ std::optional<Credential> open(const Bytes &in, const Secret &pass,
   if (EVP_DecryptFinal_ex(ctx.get(), plain.data() + n, &n) != 1)
     return fail(error, Error::WrongKeyOrTampered), std::nullopt;
   // Authenticated, so the structure was written by seal(); still bound-check.
-  if (len < 4 + 8)
+  if (len < 4 + 4)
     return fail(error, Error::Format), std::nullopt;
   std::uint32_t slen = get32(plain.data());
-  if (slen == 0 || slen > len - 12)
+  if (slen == 0 || slen > len - 8)
+    return fail(error, Error::Format), std::nullopt;
+  std::uint32_t alen = get32(plain.data() + 4 + slen);
+  if (alen == 0 || alen > len - 8 - slen)
     return fail(error, Error::Format), std::nullopt;
   Credential c;
   c.server.assign(reinterpret_cast<char *>(&plain[4]), slen);
-  for (int i = 0; i < 8; i++)
-    c.login |= std::uint64_t(plain[4 + slen + i]) << (8 * i);
-  std::string pw(reinterpret_cast<char *>(&plain[12 + slen]), len - 12 - slen);
+  c.account.assign(reinterpret_cast<char *>(&plain[8 + slen]), alen);
+  std::size_t used = 8 + slen + alen;
+  std::string pw(reinterpret_cast<char *>(&plain[used]), len - used);
   c.password = Secret(pw);
   OPENSSL_cleanse(&pw[0], pw.size());
   return c;
