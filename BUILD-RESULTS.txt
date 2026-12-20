@@ -1,20 +1,23 @@
-VitaTrader4 0.7 build results (2026-12-20, macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
+VitaTrader4 0.8 build results (2026-12-20, macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
 
-Vita: cmake + build OK with -Wall -Wextra -Werror. build/VitaTrader4.vpk 4,221,850 bytes,
-  unzip -t clean, SHA-256 5b1e3eb60a6764bc524256cfd225ca7999985a8e2ae899b8ab77c9a01cb10523.
-  Contains eboot.bin, LiveArea, Figtree fonts, Mage icons, Astro licences, assets/cacert.pem.
+Vita: cmake + build OK with -Wall -Wextra -Werror. build/VitaTrader4.vpk 4,246,338 bytes,
+  unzip -t clean, SHA-256 cfed03f7a470705dbb6f9fcc6787cec90b438e2903870029ae9e041116b686ff.
+  Linked with __sce_headroom=0x2000 (vita-elf-create needs room after the text segment).
 Desktop preview (VT_DESKTOP, SDL2 2.32 via sdl2-compat, SDL2_ttf 2.24): builds; screenshots in
   docs/screenshots were rendered by it.
 
 ./verify.sh, all under AddressSanitizer + UBSan:
-  test, controls (25,000 random inputs through the Astro UI), regression, studytest, features,
-  credtest, uitest (OANDA sign-in, order, edit, close, cancel, read-only live, through the UI),
-  net, vault and reconnect, oanda (JSON, requests, parsers, no-resend rules, broker states,
-  worker thread): PASS
+  test, controls (25,000 random inputs through the Astro UI, EA tab included), regression,
+  studytest, features, credtest, uitest (OANDA sign-in, order, edit, close, cancel, read-only
+  live, EA backtest from OANDA history, EA order on a fresh signal, single time-exit close,
+  manual trades untouched, kill switch, EA on the simulator), eatest (signals, hand-computed
+  backtest fills and costs, stop-first rule, time exits, hourly cap, daily halt, no lookahead,
+  live limits, runner), net, vault and reconnect, oanda: PASS
   https against tools/fake_oanda.py with the real libcurl: PASS
   https to api-fxpractice.oanda.com, certificate verified with assets/cacert.pem, dummy token
     refused with 401: PASS
   wrong CA file refused (Homebrew libcurl 8.x): PASS
   WSS fixture (0.3 session layer): skipped, python websockets not installed
 
-Not done: no run on a PS Vita yet, and no sign-in with a real OANDA token (none was available).
+Not done: no run on a PS Vita yet; no sign-in or EA run with a real OANDA practice token, and so
+no backtest on real OANDA history.

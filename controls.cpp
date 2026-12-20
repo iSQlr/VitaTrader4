@@ -33,7 +33,8 @@ int main() {
       input(0);
     }
     screen();
-    assert(page >= 0 && page < 6 && sym >= 0 && sym < symbolCount);
+    assert(page >= 0 && page < tabCount && sym >= 0 && sym < symbolCount);
+    eaFrame();
   }
   // Draw every study on every period, at both ends of the history.
   go(1);

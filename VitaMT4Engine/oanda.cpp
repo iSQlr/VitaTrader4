@@ -71,6 +71,7 @@ Trade trade(const Value &t) {
   Trade out;
   out.id = t["id"].str();
   out.instrument = t["instrument"].str();
+  out.clientId = t["clientExtensions"]["id"].str();
   out.symbol = symbolOf(out.instrument);
   out.units = json::fixed(t["currentUnits"].str(), 0).value_or(0);
   if (out.units == 0)

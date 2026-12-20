@@ -8,6 +8,7 @@
 #include "analysis.hpp"
 #include "credentials.hpp"
 #include "storage.hpp"
+#include "ea.hpp"
 extern "C" {
 #include "astro/astro.h"
 }
@@ -39,7 +40,8 @@ bool paused = false, confirm = false, manage = false;
 Order draft;
 int qty = 1;
 const char *notice = "";
-const char *tabs[] = {"Markets", "Chart", "Trade", "Positions", "History", "Account"};
+const char *tabs[] = {"Markets", "Chart", "Trade", "Positions", "History", "Account", "EA"};
+constexpr int tabCount = 7;
 int alert = -1;
 bool drawing = false;
 int tool = 1, cx = 400, cy = 100, anchor = -1, anchorP = 0, price = 0, barNo = 0;
@@ -117,15 +119,19 @@ const char *currency() { return online() && !bv.account.currency.empty() ? bv.ac
 // Header: tabs, source badge, clock and battery. Body titles sit below it.
 void header() {
   AsRect top = as_frame_top();
-  int t = as_tabs(as_id("tabs"), as_rect(top.x, top.y, 680, top.h), tabs, 6, page);
+  int t = as_tabs(as_id("tabs"), as_rect(top.x, top.y, 700, top.h), tabs, tabCount, page);
   extern void go(int p);
-  if (t >= 0 && !quitting && !confirm && !bulk && !summary && !drawing && textField < 0)
+  extern bool btOpen, eaConfirm;
+  if (t >= 0 && !quitting && !confirm && !bulk && !summary && !drawing && textField < 0 && !btOpen &&
+      !eaConfirm)
     go(t);
-  const char *badge = !broker || bv.state == vt::Broker::State::Off ? "PRACTICE SIM"
-                      : online() ? (bv.live ? "OANDA LIVE \xc2\xb7 READ ONLY" : "OANDA PRACTICE")
-                      : bv.state == vt::Broker::State::Refused ? "OANDA REFUSED"
+  extern bool eaActive();
+  const char *badge = eaActive() ? "EA ON"
+                      : !broker || bv.state == vt::Broker::State::Off ? "SIM"
+                      : online() ? (bv.live ? "LIVE \xc2\xb7 VIEW" : "OANDA")
+                      : bv.state == vt::Broker::State::Refused ? "REFUSED"
                                                                : "OANDA \xe2\x80\xa6";
-  as_badge(as_right(top) - 100, as_cy(top), badge, online(), AS_AL_RIGHT);
+  as_badge(as_right(top) - 100, as_cy(top), badge, online() || eaActive(), AS_AL_RIGHT);
   as_status(as_right(top), as_cy(top));
 }
 void title(const char *main, const char *meta) {
@@ -159,7 +165,7 @@ void go(int p) {
   credOpen = false;
   anchor = -1;
   bulk = summary = false;
-  page = (p + 6) % 6;
+  page = (p + tabCount) % tabCount;
   row = field = 0;
   manage = confirm = false;
   notice = "";
@@ -879,6 +885,339 @@ void quitDialog() {
     as_input_inject(AS_CIRCLE);
 }
 
+
+// ------------------------------------------------------------------ EA
+// The simulator and OANDA fxPractice as places the EA can trade.
+struct SimVenue : ea::Venue {
+  std::vector<Bar> bars;
+  std::vector<std::pair<int, long long>> mine; // order id, minute opened
+  bool ready() override { return true; }
+  void quote(int s, int &bid, int &ask) override { bid = e.market[s].bid, ask = e.market[s].ask(); }
+  const vector<Bar> &closedBars(int s) override {
+    auto &v = e.market[s].candles[0];
+    bars.assign(v.begin(), v.end() - (v.empty() ? 0 : 1)); // the last bar is still forming
+    return bars;
+  }
+  long long barClock(int) override { return e.t; }
+  long long minute() override { return e.t; }
+  long long equity() override { return e.equity(e.book()); }
+  std::vector<ea::Position> positions(int s) override {
+    std::vector<ea::Position> out;
+    std::vector<std::pair<int, long long>> still;
+    for (auto &m : mine)
+      for (auto &o : e.book().orders)
+        if (o.id == m.first) {
+          still.push_back(m);
+          if (o.symbol == s)
+            out.push_back({std::to_string(o.id), o.sign(), m.second});
+        }
+    mine = still; // closed by stop or target meanwhile
+    return out;
+  }
+  bool open(const ea::Settings &st, int dir, std::string &why) override {
+    Order o;
+    o.symbol = st.symbol, o.type = dir > 0 ? 0 : 1, o.size = st.size, o.sl = st.stop, o.tp = st.target;
+    int id = e.nextId;
+    if (!e.place(o)) {
+      why = "margin or limits";
+      return false;
+    }
+    mine.push_back({id, e.t});
+    return true;
+  }
+  bool close(const ea::Position &p, std::string &why) override {
+    auto &b = e.book();
+    for (int i = 0; i < int(b.orders.size()); i++)
+      if (std::to_string(b.orders[i].id) == p.id) {
+        e.close(b, i, b.orders[i].size, "EA");
+        return true;
+      }
+    why = "gone";
+    return false;
+  }
+} simVenue;
+struct OandaVenue : ea::Venue {
+  std::vector<Bar> bars;
+  bool ready() override { return online() && !bv.live && !bv.busy; }
+  void quote(int s, int &bid, int &ask) override { bid = int(bv.quotes[s].bid), ask = int(bv.quotes[s].ask); }
+  const vector<Bar> &closedBars(int s) override {
+    bars.clear();
+    if (bv.eaSymbol == s)
+      for (auto &c : bv.eaCandles)
+        if (c.complete)
+          bars.push_back({int(c.o), int(c.h), int(c.l), int(c.c)});
+    return bars;
+  }
+  long long barClock(int s) override {
+    if (bv.eaSymbol != s)
+      return -1;
+    for (auto it = bv.eaCandles.rbegin(); it != bv.eaCandles.rend(); ++it)
+      if (it->complete)
+        return it->time;
+    return -1;
+  }
+  long long minute() override { return (long long)time(nullptr) / 60; }
+  long long equity() override { return bv.account.nav; }
+  std::vector<ea::Position> positions(int s) override {
+    std::vector<ea::Position> out;
+    for (auto &t : bv.trades)
+      if (t.symbol == s && t.clientId.rfind("ea-", 0) == 0)
+        out.push_back({t.id, t.units > 0 ? 1 : -1, t.openTime / 60});
+    return out;
+  }
+  bool open(const ea::Settings &st, int dir, std::string &why) override {
+    vt::Broker::Command c;
+    c.kind = c.Order;
+    long long entry = dir > 0 ? bv.quotes[st.symbol].ask : bv.quotes[st.symbol].bid;
+    c.order.symbol = st.symbol;
+    c.order.units = 1000LL * st.size * dir;
+    c.order.sl = entry - dir * st.stop;
+    c.order.tp = entry + dir * st.target;
+    static unsigned n = 0;
+    c.order.clientId = "ea-" + std::to_string((long long)time(nullptr)) + "-" + std::to_string(++n);
+    return broker->submit(c, why);
+  }
+  bool close(const ea::Position &p, std::string &why) override {
+    vt::Broker::Command c;
+    c.kind = c.Close;
+    c.id = p.id;
+    return broker->submit(c, why);
+  }
+} oandaVenue;
+ea::Runner bot;
+bool botOnOanda = false, eaConfirm = false, btOpen = false, btWaiting = false;
+int eaField = 0, btSpread = 0, btBars = 0;
+ea::Report bt;
+ea::Settings btSettings;
+const int btSlip = 2; // points of slippage charged on entries and stop or time exits
+bool eaActive() { return bot.running || bot.closing; }
+ea::Venue &venue() { return botOnOanda ? (ea::Venue &)oandaVenue : simVenue; }
+long long usdOf(int symbol, long long c) { return e.toUsd(symbol, c); }
+void runBacktest(const vector<Bar> &bars, int spread) {
+  btSettings = bot.s;
+  ea::clampSettings(btSettings);
+  int symbol = btSettings.symbol;
+  bt = ea::backtest(bars, btSettings, spread, btSlip, [symbol](long long c) { return usdOf(symbol, c); });
+  btSpread = spread, btBars = int(bars.size());
+  btOpen = true;
+}
+void startBacktest() {
+  ea::clampSettings(bot.s);
+  if (online()) {
+    broker->loadHistory(bot.s.symbol);
+    btWaiting = true;
+    notice = "Loading 5,000 M1 bars from OANDA\xe2\x80\xa6";
+  } else
+    runBacktest(simVenue.closedBars(bot.s.symbol), e.market[bot.s.symbol].spread);
+}
+// Called every frame: finishes an OANDA backtest, keeps the EA ticking.
+void eaFrame() {
+  if (btWaiting && broker && !bv.historyLoading) {
+    btWaiting = false;
+    if (bv.historySymbol == bot.s.symbol && bv.history.size() > 100) {
+      std::vector<Bar> bars;
+      for (auto &c : bv.history)
+        if (c.complete)
+          bars.push_back({int(c.o), int(c.h), int(c.l), int(c.c)});
+      auto &q = bv.quotes[bot.s.symbol];
+      runBacktest(bars, q.bid && q.ask > q.bid ? int(q.ask - q.bid) : 14);
+    } else
+      notice = "OANDA history unavailable; try again";
+  }
+  if (!eaActive())
+    return;
+  if (botOnOanda && !online()) { // signed out or connection lost
+    bot.running = bot.closing = false;
+    bot.status = "Stopped: OANDA disconnected";
+    as_toast_show(AS_TOAST_ERROR, "EA stopped: OANDA disconnected");
+    return;
+  }
+  bool wasRunning = bot.running;
+  bot.tick(venue());
+  if (wasRunning && !bot.running)
+    as_toast_show(AS_TOAST_ERROR, bot.status.c_str());
+}
+const char *eaFieldNames[] = {"Strategy", "Symbol", "Volume (lots)", "Stop loss (points)",
+                              "Take profit (points)", "Max hold (minutes)", "Max spread (points)",
+                              "Trades per hour", "Daily loss limit", "Backtest", "Start EA"};
+const char *eaValue(int f) {
+  auto &st = bot.s;
+  switch (f) {
+  case 0: return ea::strategyNames[st.strategy];
+  case 1: return pairName(st.symbol);
+  case 2: return fmt("%.2f", st.size / 100.);
+  case 3: return fmt("%d", st.stop);
+  case 4: return fmt("%d", st.target);
+  case 5: return fmt("%d", st.maxHold);
+  case 6: return fmt("%d", st.maxSpread);
+  case 7: return fmt("%d", st.tradesPerHour);
+  case 8: return money(st.dailyLoss);
+  }
+  return nullptr;
+}
+void eaChange(int f, int dx) {
+  auto &st = bot.s;
+  switch (f) {
+  case 0: st.strategy += dx; break;
+  case 1: st.symbol += dx; break;
+  case 2: st.size += dx; break;
+  case 3: st.stop += 10 * dx; break;
+  case 4: st.target += 10 * dx; break;
+  case 5: st.maxHold += dx; break;
+  case 6: st.maxSpread += dx; break;
+  case 7: st.tradesPerHour += dx; break;
+  case 8: st.dailyLoss += 500 * dx; break;
+  }
+  ea::clampSettings(st);
+}
+void btSheet() {
+  const AsTheme *T = as_theme();
+  as_scrim(0.6f);
+  AsRect s = as_sheet(as_rect(80, 96, 800, 392), 1.f, true);
+  text(AS_T_TITLE, s.x, s.y, T->text, AS_AL_LEFT, "Backtest");
+  as_txt(AS_T_META,
+         fmt("%s  \xc2\xb7  %s  \xc2\xb7  %d M1 bars (%.1f days)  \xc2\xb7  spread %d + slippage %d pts",
+             ea::strategyNames[btSettings.strategy], pairName(btSettings.symbol), btBars, btBars / 1440.,
+             btSpread, btSlip),
+         s.x, s.y + 40, T->text2, AS_AL_LEFT);
+  struct {
+    const char *k, *v;
+    AsColor c;
+  } stats[] = {{"Net", signedMoney(bt.net), bt.net > 0 ? upColor() : bt.net < 0 ? downColor() : T->text},
+               {"Trades", fmt("%d", bt.trades), T->text},
+               {"Win rate", fmt("%.1f%%", bt.winRate()), T->text},
+               {"Profit factor", bt.grossLoss ? fmt("%.2f", bt.profitFactor()) : "\xe2\x80\x94", T->text},
+               {"Drawdown", money(bt.maxDrawdown), T->text},
+               {"Costs", money(bt.costs), T->text}};
+  for (int i = 0; i < 6; i++) {
+    float x = s.x + i * s.w / 6;
+    text(AS_T_META, x, s.y + 76, T->text2, AS_AL_LEFT, stats[i].k);
+    text(AS_T_HEADING, x, s.y + 98, stats[i].c, AS_AL_LEFT, stats[i].v);
+  }
+  AsRect g = as_rect(s.x, s.y + 140, s.w, s.h - 140 - 40);
+  long long lo = 0, hi = 0;
+  for (auto c : bt.curve)
+    lo = min(lo, c), hi = max(hi, c);
+  auto y = [&](long long c) { return g.y + g.h - g.h * float(c - lo) / float(max(1LL, hi - lo)); };
+  as_fill(as_rect(g.x, y(0), g.w, 1), 0, T->hairline);
+  float step = g.w / max<size_t>(1, bt.curve.size());
+  long long prev = 0;
+  for (size_t i = 0; i < bt.curve.size(); i++) {
+    as_line(g.x + i * step, y(prev), g.x + (i + 1) * step, y(bt.curve[i]), 2,
+            bt.curve[i] >= prev ? upColor() : downColor());
+    prev = bt.curve[i];
+  }
+  const char *verdict = bt.trades < 30
+      ? "Too few trades to judge. Try more history or another strategy."
+      : bt.net <= 0 ? "Loses money after costs on this data. Don't run it with these settings."
+                    : "Profitable on this data only. Past results don't predict live ones: run it on fxPractice first.";
+  as_txt_fit(AS_T_CALLOUT, verdict, s.x, as_bottom(s) - 28, s.w,
+             bt.trades >= 30 && bt.net > 0 ? T->text : T->warning, AS_AL_LEFT);
+  hints({{AS_CIRCLE, 0, "Close"}});
+}
+void eaPage() {
+  const AsTheme *T = as_theme();
+  AsRect body = as_frame_body();
+  bool oanda = eaActive() ? botOnOanda : online();
+  long long today = eaActive() ? venue().equity() - bot.limits.dayStartEquity : 0;
+  title("EA", fmt("%s  \xc2\xb7  %s%s", oanda ? "OANDA fxPractice" : "Practice simulator", bot.status.c_str(),
+                  eaActive() ? fmt("  \xc2\xb7  %d in / %d out  \xc2\xb7  today %s", bot.entries, bot.exits,
+                                   signedMoney(today, oanda ? currency() : "USD"))
+                             : ""));
+  AsRowSpec left[6]{}, right[5]{};
+  for (int i = 0; i < 6; i++)
+    left[i] = {nullptr, eaFieldNames[i], nullptr, eaValue(i), eaActive() ? AS_ACC_VALUE : AS_ACC_CYCLE};
+  for (int i = 0; i < 3; i++)
+    right[i] = {nullptr, eaFieldNames[6 + i], nullptr, eaValue(6 + i), eaActive() ? AS_ACC_VALUE : AS_ACC_CYCLE};
+  right[3] = {nullptr, btWaiting ? "Backtest (loading\xe2\x80\xa6)" : "Backtest", nullptr, nullptr, AS_ACC_CHEVRON};
+  right[4] = {nullptr, eaActive() ? "Stop EA and close its trades" : "Start EA", nullptr, nullptr, AS_ACC_CHEVRON};
+  right[4].danger = eaActive();
+  right[4].selected = !eaActive();
+  float gy = body.y + 48, half = (body.w - 24) / 2;
+  bool modal = eaConfirm || btOpen || quitting;
+  AsHit a, b;
+  as_group(as_id("eaL"), body.x, gy, half, left, 6, modal || eaField > 5 ? -1 : eaField, &a);
+  as_group(as_id("eaR"), body.x + half + 24, gy, half, right, 5, modal || eaField < 6 ? -1 : eaField - 6, &b);
+  extern void input(unsigned key);
+  if (!modal && (a.gesture == AS_G_TAP || b.gesture == AS_G_TAP)) {
+    eaField = a.gesture == AS_G_TAP ? a.index : 6 + b.index;
+    if (eaField >= 9)
+      input(SCE_CTRL_CROSS);
+  }
+  float my = gy + as_group_h(right, 5) + 12;
+  as_txt_fit(AS_T_META, bot.last.empty() ? ea::strategyHelp[bot.s.strategy] : bot.last.c_str(),
+             body.x + half + 24, my, half, T->text3, AS_AL_LEFT);
+  if (eaConfirm) {
+    AsDialog d{"Start the EA?",
+               online() ? "It opens and closes trades on your OANDA fxPractice account by itself until you stop it."
+                        : "It opens and closes trades in the practice simulator by itself until you stop it.",
+               "Back", "Start", false, 1};
+    int c = as_dialog(as_id("eastart"), &d, 1.f);
+    if (c == 1)
+      input(SCE_CTRL_CROSS);
+    else if (c == 0)
+      input(SCE_CTRL_CIRCLE);
+    hints({{AS_CROSS, 0, "Start"}, {AS_CIRCLE, 0, "Back"}});
+  } else if (btOpen)
+    btSheet();
+  else if (eaActive())
+    hints({{AS_UP, AS_DOWN, "Field"}, {AS_SQUARE, 0, "Kill switch"}, {AS_CROSS, 0, "Select"}});
+  else
+    hints({{AS_UP, AS_DOWN, "Field"}, {AS_LEFT, AS_RIGHT, "Change"}, {AS_TRIANGLE, 0, "Backtest"},
+           {AS_CROSS, 0, "Select"}});
+}
+// EA page keys. Settings are locked while it runs.
+void eaInput(unsigned key) {
+  int dx = !!(key & SCE_CTRL_RIGHT) - !!(key & SCE_CTRL_LEFT);
+  int dy = !!(key & SCE_CTRL_DOWN) - !!(key & SCE_CTRL_UP);
+  bool x = key & SCE_CTRL_CROSS;
+  if (btOpen) {
+    if (key & (SCE_CTRL_CIRCLE | SCE_CTRL_CROSS))
+      btOpen = false;
+    return;
+  }
+  if (eaConfirm) {
+    if (key & SCE_CTRL_CIRCLE)
+      eaConfirm = false;
+    else if (x) {
+      eaConfirm = false;
+      botOnOanda = online();
+      if (botOnOanda && bv.live) {
+        notice = "Live trading is off in this build: use an fxPractice account";
+        return;
+      }
+      bot.start(venue());
+      notice = "EA started";
+    }
+    return;
+  }
+  if (key & SCE_CTRL_SQUARE) {
+    if (eaActive()) {
+      bot.stop("Stopped by kill switch");
+      notice = "Kill switch: EA stopped, closing its trades";
+    }
+    return;
+  }
+  eaField = (eaField + dy + 11) % 11;
+  if (dx && eaField < 9) {
+    if (eaActive())
+      notice = "Stop the EA to change its settings";
+    else
+      eaChange(eaField, dx);
+  }
+  if ((x && eaField == 9) || (key & SCE_CTRL_TRIANGLE)) {
+    if (!btWaiting)
+      startBacktest();
+  } else if (x && eaField == 10) {
+    if (eaActive())
+      bot.stop();
+    else if (online() && bv.live)
+      notice = "Live trading is off in this build: use an fxPractice account";
+    else
+      eaConfirm = true;
+  }
+}
+
 const char *shownNotice = "";
 void screen() {
   as_backdrop();
@@ -906,6 +1245,8 @@ void screen() {
     ticket();
   else if (page == 3 || page == 4)
     positions(page == 4);
+  else if (page == 6)
+    eaPage();
   else if (credOpen)
     credentialPage();
   else
@@ -1092,6 +1433,10 @@ void input(unsigned key) {
   }
   if (credOpen) {
     credentialInput(key);
+    return;
+  }
+  if (page == 6 && (btOpen || eaConfirm || !(key & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SELECT)))) {
+    eaInput(key);
     return;
   }
   if (summary) {
@@ -1319,6 +1664,7 @@ void syncBroker() {
   if (!broker)
     return;
   broker->watch(sym, frame);
+  broker->watchEa((bot.running && botOnOanda) || page == 6 ? bot.s.symbol : -1);
   auto s = broker->seq();
   if (s == bvSeq)
     return;
@@ -1442,6 +1788,7 @@ bool frameLogic(unsigned key) {
     quitting = true;
   else if (key)
     input(key);
+  eaFrame();
   // Chart touch: drag to pan.
   if (page == 1 && !drawing && !quitting) {
     AsRect body = as_frame_body();
@@ -1562,6 +1909,10 @@ int main(int argc, char **argv) {
       indicator = 4; // MACD pane
     if (n == 8)
       go(1);
+    if (n == 9 || n == 10)
+      go(6);
+    if (n == 10)
+      startBacktest();
   }
 #endif
   int frames = 0;

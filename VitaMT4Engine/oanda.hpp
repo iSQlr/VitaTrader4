@@ -55,7 +55,7 @@ struct Candle {
   bool complete = false;
 };
 struct Trade {
-  std::string id, instrument;
+  std::string id, instrument, clientId;
   int symbol = -1;
   std::int64_t units = 0; // signed: negative is short
   std::int64_t price = 0, sl = 0, tp = 0, trail = 0;

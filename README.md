@@ -1,4 +1,4 @@
-# VitaTrader4 0.7
+# VitaTrader4 0.8
 
 A trading app for the PS Vita with two separate modes:
 
@@ -12,6 +12,8 @@ A trading app for the PS Vita with two separate modes:
 ![Markets](docs/screenshots/markets.png)
 ![Chart](docs/screenshots/chart.png)
 ![OANDA sign-in](docs/screenshots/oanda-sign-in.png)
+![EA](docs/screenshots/ea.png)
+![Backtest](docs/screenshots/backtest.png)
 
 ## Look
 
@@ -49,6 +51,29 @@ Check that OANDA accepts clients from your country before opening an account.
 - **Bulk close:** on OANDA, "Close several" closes one matching trade per press, so each close is confirmed separately.
 - **Practice-only tools:** the drawing tools and the History report use the simulator's bar numbering, so they apply to the practice chart only.
 
+## EA (automated scalping)
+
+The **EA** tab runs a minute-scale scalping strategy that opens and closes trades by itself. It can run on the practice simulator, or on your OANDA fxPractice account while you are signed in. It never trades a live account.
+
+**No strategy here is promised to make money.** Use the backtester to see how a setting would have done, after costs, before you run it.
+
+- **Strategies** (all on closed M1 bars; a signal on one bar trades at the next bar's open):
+  - **Range breakout:** a strong close beyond the last 15 bars' range.
+  - **Mean reversion:** price stretched 1.5 ATR from EMA 20, with RSI 14 under 30 or over 70.
+  - **EMA momentum:** EMA 5 crossing EMA 20 on a strong bar.
+- **Settings:** symbol, volume, stop loss and take profit in points, and max hold in minutes (the trade is closed at market after that).
+- **Safety limits:**
+  - one EA position at a time
+  - no new trades while the spread is above **Max spread**
+  - at most **Trades per hour** entries
+  - a **Daily loss limit**: when the account's equity is that far below where it started the day, the EA stops and closes its trades; it may trade again the next day
+  - the **kill switch** (□) stops the EA at once and closes its trades, one at a time
+  - settings are locked while it runs
+- **Its own trades only:** on OANDA, the EA tags its orders with a client ID starting `ea-` and only ever manages those, so trades you place by hand are left alone. Signing out, or losing the connection, stops it.
+- **Backtest** (△): runs the current settings over M1 history. That's the 5,000 most recent bars (about 3.5 trading days) from OANDA, or the simulator's last 511 bars. It charges the current spread on every entry and exit, plus 2 points of slippage on entries and stop or time exits. If one bar reaches both the stop and the target, the stop is counted first. The report shows net profit after costs, number of trades, win rate, profit factor, maximum drawdown and costs paid, with an equity curve and a plain verdict.
+- **The simulator is not a real test.** Its prices are a random walk, so every strategy loses there by roughly the spread. Judge settings on OANDA history, then forward-test on fxPractice for days before trusting them.
+- **Not saved yet:** EA settings reset when the app restarts.
+
 ## Controls
 
 - **Everywhere:** L/R or tap a tab to switch pages. Start opens the save-and-exit dialog.
@@ -64,6 +89,7 @@ Check that OANDA accepts clients from your country before opening an account.
   - On OANDA, 0.01 lots is 1,000 units. Stop and target are sent as prices worked out from the current quote.
 - **Positions:** ✕ manages a trade: change its stop loss and take profit, close part or all of it, or cancel a pending order. Reverse is practice-only. △ closes several at once.
 - **History:** closed trades. In practice mode, △ opens the report and CSV export.
+- **EA:** Up/Down picks a setting, Left/Right changes it, △ backtests, ✕ on Start EA asks to confirm and starts it, □ is the kill switch.
 - **Account:** OANDA status, and the practice accounts. ✕ switches practice account, □ toggles high contrast (blue rises, orange falls, hollow falling candles).
 
 ## Build
@@ -96,6 +122,7 @@ Run them with:
 - `VitaMT4Engine/oanda.*`: OANDA v20 requests and responses; no I/O
 - `VitaMT4Engine/https.*`: the libcurl transport
 - `VitaMT4Engine/broker.*`: the background session, on its own thread
+- `ea.hpp`: EA strategies, backtester, safety limits and runner; no I/O
 - `credentials.hpp`: the sign-in form and vault actions
 - `main.cpp`: the UI
 - `third_party/astro`: the Astro UI kit. Its licences ship in the VPK under `assets/`.
@@ -108,4 +135,6 @@ Run them with:
   - the network thread and TLS through mbedTLS, sleep and resume
   - a full order cycle on an fxPractice account
 - Live (fxTrade) trading stays off until demo trading has been verified on hardware.
+- The EA has not traded a real OANDA practice account yet, and no strategy has been evaluated on real OANDA history (no token was available while building it).
+- Saving EA settings; using OANDA's pricing stream for faster reactions.
 - Streaming prices (OANDA's pricing stream), more instruments, and JPY pairs (3-decimal prices).

@@ -11,6 +11,8 @@ using vt::oanda::Request;
 using vt::oanda::Response;
 
 std::vector<Request> sent;
+std::string m1Body;    // when set, the M1 candles the server returns
+std::string extraTrade; // when set, appended to openTrades
 Response reply(long s, std::string b) { return {s, std::move(b), ""}; }
 Response server(const Request &q) {
   sent.push_back(q);
@@ -26,6 +28,8 @@ Response server(const Request &q) {
     return reply(200, R"({"prices":[
       {"instrument":"EUR_USD","tradeable":true,"time":"1700000000.0","bids":[{"price":"1.10521"}],"asks":[{"price":"1.10535"}]},
       {"instrument":"GBP_USD","tradeable":false,"time":"1700000000.0","bids":[{"price":"1.25000"}],"asks":[{"price":"1.25020"}]}]})");
+  if (has("/candles") && has("granularity=M1&") && !m1Body.empty())
+    return reply(200, m1Body);
   if (has("/candles")) {
     std::string c = R"({"candles":[)";
     for (int i = 0; i < 120; i++)
@@ -36,7 +40,7 @@ Response server(const Request &q) {
   if (has("/openTrades"))
     return reply(200, R"({"trades":[{"id":"6397","instrument":"EUR_USD","price":"1.10528","openTime":"1700000000.0",
       "initialUnits":"-1000","currentUnits":"-1000","unrealizedPL":"0.07","realizedPL":"0",
-      "stopLossOrder":{"price":"1.10900"}}]})");
+      "stopLossOrder":{"price":"1.10900"}})" + extraTrade + "]}");
   if (has("/pendingOrders"))
     return reply(200, R"({"orders":[{"id":"6400","type":"LIMIT","instrument":"GBP_USD","units":"5000","price":"1.24000"}]})");
   if (has("state=CLOSED"))
@@ -72,6 +76,19 @@ int count(const char *method) {
   for (auto &r : sent)
     n += r.method == method;
   return n;
+}
+
+// M1 bars for the EA: quiet, optionally ending in a breakout, last one forming.
+std::string m1(int n, bool breakout, long long start) {
+  std::string c = R"({"candles":[)";
+  for (int i = 0; i < n; i++) {
+    bool last = breakout && i == n - 2;
+    const char *ohlc = last ? R"("o":"1.10500","h":"1.10550","l":"1.10495","c":"1.10545")"
+                            : R"("o":"1.10500","h":"1.10510","l":"1.10490","c":"1.10500")";
+    c += (i ? "," : "") + std::string(R"({"complete":)") + (i == n - 1 ? "false" : "true") +
+         R"(,"time":")" + std::to_string(start + 60 * i) + R"(","mid":{)" + ohlc + "}}";
+  }
+  return c + "]}";
 }
 
 int main() {
@@ -234,6 +251,72 @@ int main() {
   input(SCE_CTRL_TRIANGLE); // the report is practice-only
   assert(!summary && *notice);
 
+  // EA on OANDA fxPractice: backtest from OANDA history, then trade a fresh signal.
+  go(6);
+  pump(1);
+  bot.s = ea::Settings{};
+  bot.s.symbol = 0, bot.s.maxHold = 2;
+  input(SCE_CTRL_TRIANGLE);
+  assert(btWaiting);
+  pump(6);
+  eaFrame();
+  assert(btOpen && !btWaiting && btBars == 120 && btSpread == 14);
+  screen();
+  input(SCE_CTRL_CIRCLE);
+  assert(!btOpen);
+  m1Body = m1(60, false, 1700000000);
+  pump(14); // the EA feed refreshes every 5 s
+  eaField = 10;
+  input(SCE_CTRL_CROSS);
+  assert(eaConfirm);
+  screen();
+  input(SCE_CTRL_CROSS);
+  assert(eaActive() && botOnOanda);
+  size_t eaStart = sent.size();
+  posts = count("POST");
+  pump(14);
+  eaFrame();
+  assert(count("POST") == posts); // no signal on quiet bars
+  m1Body = m1(61, true, 1700000000); // a new closed bar: a breakout
+  for (int i = 0; i < 16; i++) {
+    pump(1);
+    eaFrame();
+  }
+  assert(count("POST") == posts + 1 && bot.entries == 1);
+  auto eaOrder = vt::json::parse(last("POST")->body).value()["order"];
+  assert(eaOrder["units"].str() == "1000" && eaOrder["clientExtensions"]["id"].str().rfind("ea-", 0) == 0);
+  assert(eaOrder["stopLossOnFill"]["price"].str() == "1.10455" &&
+         eaOrder["takeProfitOnFill"]["price"].str() == "1.10655");
+  // OANDA now reports the EA's trade, opened long ago: the EA closes it.
+  extraTrade = R"(,{"id":"7001","instrument":"EUR_USD","price":"1.10535","openTime":"1700000000.0",
+    "initialUnits":"1000","currentUnits":"1000","unrealizedPL":"0","realizedPL":"0",
+    "clientExtensions":{"id":"ea-1700000000-1"}})";
+  for (int i = 0; i < 12; i++) {
+    pump(1);
+    eaFrame();
+  }
+  assert(bot.exits >= 1);
+  bool closedIt = false;
+  for (auto &r : sent)
+    closedIt |= r.method == "PUT" && r.path.find("/trades/7001/close") != std::string::npos;
+  assert(closedIt);
+  // One close for the EA's trade, however long OANDA keeps listing it, and
+  // the manual trade 6397 is never touched.
+  int closes7001 = 0;
+  for (size_t i = eaStart; i < sent.size(); i++) {
+    closes7001 += sent[i].path.find("/trades/7001/close") != std::string::npos;
+    assert(sent[i].path.find("/trades/6397/") == std::string::npos);
+  }
+  assert(closes7001 == 1 && bot.exits == 1);
+  input(SCE_CTRL_SQUARE); // kill switch
+  assert(!bot.running);
+  extraTrade.clear();
+  for (int i = 0; i < 6; i++) {
+    pump(1);
+    eaFrame();
+  }
+  assert(!eaActive());
+
   // Live: signs in, shows data, refuses to trade.
   b.signIn(vt::oanda::Env::Live, cred.token, "");
   pump();
@@ -258,6 +341,54 @@ int main() {
     go(p);
     screen();
   }
+  // EA on the practice simulator.
+  go(6);
+  bot = ea::Runner{};
+  bot.s.strategy = ea::Momentum, bot.s.maxHold = 3, bot.s.tradesPerHour = 30, bot.s.stop = 300,
+  bot.s.target = 300;
+  eaField = 0;
+  input(SCE_CTRL_RIGHT);
+  assert(bot.s.strategy == ea::Momentum + 1 - ea::StrategyCount * (ea::Momentum + 1 == ea::StrategyCount));
+  input(SCE_CTRL_LEFT);
+  assert(bot.s.strategy == ea::Momentum);
+  input(SCE_CTRL_TRIANGLE);
+  assert(btOpen && btBars > 400 && btSpread == e.market[0].spread);
+  long long sum = 0;
+  for (auto &f : bt.fills)
+    sum += f.cents;
+  assert(sum == bt.net);
+  screen();
+  input(SCE_CTRL_CROSS);
+  assert(!btOpen);
+  eaField = 10;
+  input(SCE_CTRL_CROSS);
+  input(SCE_CTRL_CROSS);
+  assert(bot.running && !botOnOanda);
+  eaField = 2;
+  input(SCE_CTRL_RIGHT); // locked while running
+  assert(bot.s.size == 1 && *notice);
+  int maxOpen = 0;
+  for (int m = 0; m < 3000; m++) {
+    e.advance();
+    eaFrame();
+    int mine = int(simVenue.positions(bot.s.symbol).size());
+    maxOpen = max(maxOpen, mine);
+    for (auto &pos : simVenue.mine)
+      assert(e.t - pos.second <= bot.s.maxHold + 1);
+    if (m % 500 == 0)
+      screen();
+  }
+  assert(bot.entries > 0 && maxOpen <= 1);
+  // Kill switch with a position open.
+  for (int m = 0; m < 3000 && simVenue.positions(bot.s.symbol).empty(); m++) {
+    e.advance();
+    eaFrame();
+  }
+  input(SCE_CTRL_SQUARE);
+  for (int i = 0; i < 3; i++)
+    eaFrame();
+  assert(!eaActive() && simVenue.positions(bot.s.symbol).empty() &&
+         bot.status == "Stopped by kill switch");
   broker = nullptr;
   remove(credEnv.path.c_str());
 }

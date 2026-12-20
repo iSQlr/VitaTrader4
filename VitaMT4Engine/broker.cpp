@@ -19,13 +19,15 @@ struct Broker::Impl {
   int watchSymbol = -1, watchFrame = -1;
   Command command;
   bool historyWanted = false;
+  int eaWanted = -1, historyFor = -1;
   View view;
   // Worker state (worker only).
   std::unique_ptr<Transport> transport;
   std::uint64_t workerGeneration = 0;
   bool online = false;
   std::string accountId;
-  std::uint64_t nextPrice = 0, nextAccount = 0, nextCandles = 0;
+  std::uint64_t nextPrice = 0, nextAccount = 0, nextCandles = 0, nextEa = 0;
+  int haveEa = -1;
   int haveSymbol = -1, haveFrame = -1;
   // Thread.
   pthread_t thread{};
@@ -155,6 +157,16 @@ void Broker::watch(int symbol, int frame) {
   d->watchSymbol = symbol;
   d->watchFrame = frame;
 }
+void Broker::watchEa(int symbol) {
+  std::lock_guard<std::mutex> g(d->lock);
+  d->eaWanted = symbol;
+}
+void Broker::loadHistory(int symbol) {
+  std::lock_guard<std::mutex> g(d->lock);
+  d->historyFor = symbol;
+  d->view.historyLoading = symbol >= 0;
+  d->view.seq++;
+}
 void Broker::refreshHistory() {
   std::lock_guard<std::mutex> g(d->lock);
   d->historyWanted = true;
@@ -196,6 +208,7 @@ void Broker::step() {
   int symbol, frame;
   Command command;
   bool history;
+  int eaSymbol, historyFor;
   {
     std::lock_guard<std::mutex> g(d->lock);
     wanted = d->wanted;
@@ -206,6 +219,8 @@ void Broker::step() {
     frame = d->watchFrame;
     command = d->command;
     history = d->historyWanted;
+    eaSymbol = d->eaWanted;
+    historyFor = d->historyFor;
     if (generation != d->workerGeneration)
       token = d->token;
   }
@@ -214,6 +229,7 @@ void Broker::step() {
     d->transport.reset();
     d->online = false;
     d->haveSymbol = d->haveFrame = -1;
+    d->haveEa = -1;
     d->reconnect.signOut();
     if (wanted) {
       d->reconnect.signIn(now);
@@ -270,7 +286,8 @@ void Broker::step() {
     d->online = true;
     d->accountId = r.value->id;
     d->reconnect.connectedAt(now);
-    d->nextPrice = d->nextAccount = d->nextCandles = now;
+    d->nextPrice = d->nextAccount = d->nextCandles = d->nextEa = now;
+    d->haveEa = -1;
     {
       std::lock_guard<std::mutex> g(d->lock);
       d->historyWanted = true;
@@ -344,6 +361,36 @@ void Broker::step() {
       v.candleSymbol = symbol;
       v.candleFrame = frame;
       v.candles = std::move(*c.value);
+    });
+    return;
+  }
+  if (eaSymbol >= 0 && (eaSymbol != d->haveEa || now >= d->nextEa)) {
+    d->nextEa = now + eaMs;
+    auto c = getCandles(*d->transport, d->accountId, eaSymbol, 0, eaCount);
+    if (!d->handle(c, now))
+      return;
+    d->haveEa = eaSymbol;
+    d->publish([&](View &v) {
+      v.eaSymbol = eaSymbol;
+      v.eaCandles = std::move(*c.value);
+    });
+    return;
+  }
+  if (historyFor >= 0) {
+    auto c = getCandles(*d->transport, d->accountId, historyFor, 0, historyCount);
+    {
+      std::lock_guard<std::mutex> g(d->lock);
+      if (d->historyFor == historyFor)
+        d->historyFor = -1;
+    }
+    if (!d->handle(c, now)) {
+      d->publish([](View &v) { v.historyLoading = false; });
+      return;
+    }
+    d->publish([&](View &v) {
+      v.historySymbol = historyFor;
+      v.history = std::move(*c.value);
+      v.historyLoading = false;
     });
     return;
   }

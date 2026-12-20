@@ -34,7 +34,7 @@ build() { # name sources...
   local name=$1; shift
   "${cxx[@]}" -I$A/include ${inc[@]+"${inc[@]}"} "$@" -L"$work" -lastro_null ${lib[@]+"${lib[@]}"} -lcrypto -lcurl -o "$work/$name"
 }
-for t in test controls regression studytest features credtest uitest; do
+for t in test controls regression studytest features credtest uitest eatest; do
   build "$t" "$t.cpp" "${engine[@]}"
   (cd "$work" && "./$t")
   echo "$t PASS"

@@ -47,6 +47,11 @@ public:
     std::vector<oanda::Pending> pending;
     int candleSymbol = -1, candleFrame = -1;
     std::vector<oanda::Candle> candles;
+    int eaSymbol = -1;                        // M1 bars for the EA
+    std::vector<oanda::Candle> eaCandles;
+    int historySymbol = -1;                   // M1 history for a backtest
+    std::vector<oanda::Candle> history;
+    bool historyLoading = false;
     bool busy = false;          // a command is waiting or running
     std::string result;         // outcome of the last command
     bool resultOk = false;
@@ -55,7 +60,8 @@ public:
   };
   static constexpr std::uint64_t priceMs = 1000, accountMs = 3000,
                                  candleMs = 15000;
-  static constexpr int candleCount = 300;
+  static constexpr int candleCount = 300, eaCount = 120, historyCount = 5000;
+  static constexpr std::uint64_t eaMs = 5000;
 
   Broker(Factory f, Clock c, LinkUp l, Reconnect::Random r);
   ~Broker();
@@ -69,6 +75,8 @@ public:
   // False (with a reason in `why`) when it can't be queued.
   bool submit(const Command &c, std::string &why);
   void refreshHistory();
+  void watchEa(int symbol); // -1 stops the EA feed
+  void loadHistory(int symbol);
   View view() const;
   std::uint64_t seq() const;
   // Runs step() on a thread every 100 ms until stop().

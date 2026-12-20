@@ -40,7 +40,7 @@ target_link_libraries(VitaMT4Engine PUBLIC curl mbedtls mbedx509 mbedcrypto ssl 
   SceRtc_stub SceSysmem_stub SceKernelModulemgr_stub SceIofilemgr_stub SceProcessmgr_stub
   SceLibKernel_stub SceSysmodule_stub stdc++ SceNet_stub SceNetCtl_stub SceKernelThreadMgr_stub)
 add_executable(vt4 main.cpp)
-target_link_options(vt4 PRIVATE -Wl,-z,noexecstack)
+target_link_options(vt4 PRIVATE -Wl,-z,noexecstack -Wl,--defsym,__sce_headroom=0x2000) # room for vita-elf-create's SCE data
 target_compile_features(vt4 PRIVATE cxx_std_17)
 target_compile_options(vt4 PRIVATE -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers)
 target_link_libraries(vt4 VitaMT4Engine astro
@@ -53,4 +53,4 @@ set(VPK_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
   ${CMAKE_CURRENT_SOURCE_DIR}/assets/cacert.pem assets/cacert.pem)
 astro_add_assets(VPK_FILES)
-astro_create_vpk(VitaTrader4.vpk VTRD00001 "VitaTrader4" 00.70 eboot.bin ${VPK_FILES})
+astro_create_vpk(VitaTrader4.vpk VTRD00001 "VitaTrader4" 00.80 eboot.bin ${VPK_FILES})
