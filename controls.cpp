@@ -115,37 +115,62 @@ int main() {
   assert(credOpen && !cred.stored);
   cred = creds::Screen{};
   screen();
+  assert(cred.ctrader); // cTrader is the default broker
+  input(SCE_CTRL_CROSS); // broker toggles
+  assert(!cred.ctrader && textField < 0);
+  input(SCE_CTRL_RIGHT);
+  assert(cred.ctrader);
+  input(SCE_CTRL_DOWN);
   input(SCE_CTRL_CROSS); // environment toggles
-  assert(cred.live && textField < 0);
+  assert(cred.live);
   input(SCE_CTRL_LEFT);
-  assert(!cred.live);
+  assert(!cred.live && cred.field == creds::Environment);
   input(SCE_CTRL_DOWN);
   input(SCE_CTRL_CROSS);
   assert(textField == creds::Account);
   input(SCE_CTRL_DOWN); // ignored while the keyboard is open
   assert(cred.field == creds::Account);
-  textEntered("101-004-1234567-001", true);
-  assert(cred.account == "101-004-1234567-001" && textField < 0);
+  textEntered("5123456", true);
+  assert(cred.account == "5123456" && textField < 0);
   input(SCE_CTRL_CROSS);
-  textEntered("101-x", true); // refused
-  assert(cred.account == "101-004-1234567-001" && !cred.message.empty());
+  textEntered("51-x", true); // refused
+  assert(cred.account == "5123456" && !cred.message.empty());
+  input(SCE_CTRL_DOWN);
+  input(SCE_CTRL_CROSS);
+  assert(textField == creds::ClientId);
+  textEntered("12345_abcdefgh", true);
+  assert(cred.clientId == "12345_abcdefgh");
+  input(SCE_CTRL_DOWN);
+  input(SCE_CTRL_CROSS);
+  assert(textField == creds::ClientSecret);
+  textEntered("s3cr3t-value", true);
+  assert(cred.clientSecret.reveal() == "s3cr3t-value");
   input(SCE_CTRL_DOWN);
   input(SCE_CTRL_CROSS);
   assert(textField == creds::Token);
   textEntered("abc", false); // cancelled
   assert(cred.token.empty());
-  input(SCE_CTRL_RIGHT); // right column
+  input(SCE_CTRL_RIGHT); // right column, same row
+  assert(cred.field == creds::Forget);
+  input(SCE_CTRL_UP);
   assert(cred.field == creds::Unlock);
   input(SCE_CTRL_CROSS);
   assert(cred.work == creds::Screen::Idle && !cred.message.empty()); // no passphrase
   input(SCE_CTRL_UP);
   input(SCE_CTRL_UP);
   assert(cred.field == creds::SignIn);
+  input(SCE_CTRL_CROSS); // no token yet
+  assert(cred.message.find("token") != std::string::npos);
+  cred.token = vt::Secret("0123456789abcdef0123456789");
   input(SCE_CTRL_CROSS); // no broker in this test
   assert(cred.message.find("not available") != std::string::npos);
-  input(SCE_CTRL_DOWN);
-  input(SCE_CTRL_DOWN);
-  input(SCE_CTRL_DOWN);
+  // OANDA ignores the cTrader app fields.
+  cred.ctrader = false;
+  cred.field = creds::ClientId;
+  input(SCE_CTRL_CROSS);
+  assert(textField < 0 && cred.message.find("OANDA") == 0);
+  cred.ctrader = true;
+  cred.field = creds::Forget;
   input(SCE_CTRL_CROSS);
   assert(cred.confirmForget);
   screen();

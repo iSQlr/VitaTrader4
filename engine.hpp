@@ -5,15 +5,39 @@
 #include <cstdint>
 #include <vector>
 using namespace std;
-constexpr int symbolCount = 6, maxMarks = 8;
-constexpr const char *names[] = {"EURUSD", "GBPUSD", "AUDUSD",
-                                 "USDCAD", "USDCHF", "EURGBP"};
-// How a symbol's prices convert to USD: quote currency is USD, base currency
-// is USD, or a GBP-quoted cross converted through GBPUSD.
-enum class Quote { Usd, BaseUsd, Gbp };
-constexpr Quote quoting[] = {Quote::Usd,     Quote::Usd,     Quote::Usd,
-                             Quote::BaseUsd, Quote::BaseUsd, Quote::Gbp};
-constexpr int EURUSD = 0, GBPUSD = 1;
+constexpr int symbolCount = 12, maxMarks = 8;
+// How profit in a symbol's quote currency converts to USD: already USD, base
+// currency is USD (divide by the price), GBP via GBPUSD, JPY via USDJPY.
+enum class Quote { Usd, BaseUsd, Gbp, Jpy };
+// Prices are integers in the symbol's points: 10^-digits of a price unit
+// (1e-5 for EURUSD, 1e-3 for USDJPY, 1e-2 for gold and the Nasdaq).
+struct Spec {
+  const char *name, *label;
+  int digits;
+  long long lotUnits; // contract size of one lot
+  Quote quote;
+  int baseVia;        // crosses: the XXXUSD symbol that prices the base currency
+  int start, spread, volatility; // simulator: first price, spread, largest tick (points)
+};
+constexpr int EURUSD = 0, GBPUSD = 1, USDJPY = 6;
+// The first six keep their 0.4-0.8 indices so saves and settings still match.
+constexpr Spec specs[symbolCount] = {
+    {"EURUSD", "EUR/USD", 5, 100000, Quote::Usd, -1, 108000, 10, 15},
+    {"GBPUSD", "GBP/USD", 5, 100000, Quote::Usd, -1, 127000, 15, 15},
+    {"AUDUSD", "AUD/USD", 5, 100000, Quote::Usd, -1, 66500, 12, 15},
+    {"USDCAD", "USD/CAD", 5, 100000, Quote::BaseUsd, -1, 136500, 18, 15},
+    {"USDCHF", "USD/CHF", 5, 100000, Quote::BaseUsd, -1, 88500, 16, 15},
+    {"EURGBP", "EUR/GBP", 5, 100000, Quote::Gbp, EURUSD, 85200, 14, 15},
+    {"USDJPY", "USD/JPY", 3, 100000, Quote::BaseUsd, -1, 150500, 12, 15},
+    {"NZDUSD", "NZD/USD", 5, 100000, Quote::Usd, -1, 59500, 15, 12},
+    {"EURJPY", "EUR/JPY", 3, 100000, Quote::Jpy, EURUSD, 162500, 18, 18},
+    {"GBPJPY", "GBP/JPY", 3, 100000, Quote::Jpy, GBPUSD, 191000, 25, 25},
+    {"XAUUSD", "Gold", 2, 100, Quote::Usd, -1, 265000, 30, 40},
+    {"NAS100", "Nasdaq 100", 2, 1, Quote::Usd, -1, 2100000, 150, 300}};
+constexpr const char *names[symbolCount] = {
+    specs[0].name, specs[1].name, specs[2].name, specs[3].name, specs[4].name, specs[5].name,
+    specs[6].name, specs[7].name, specs[8].name, specs[9].name, specs[10].name, specs[11].name};
+constexpr long long pow10(int n) { return n <= 0 ? 1 : 10 * pow10(n - 1); }
 constexpr const char *types[] = {"Buy",        "Sell",     "Buy Limit",
                                  "Sell Limit", "Buy Stop", "Sell Stop"};
 constexpr int frames[] = {1, 5, 15, 30, 60, 240, 1440, 10080, 43200};
@@ -23,16 +47,18 @@ struct Bar {
   int o, h, l, c;
 };
 struct Market {
-  int bid, spread;
-  unsigned seed;
+  int bid = 0, spread = 0, volatility = 15, low = 0, high = 0;
+  unsigned seed = 0;
   array<vector<Bar>, 9> candles;
-  Market(int price, int gap, unsigned rng)
-      : bid(price), spread(gap), seed(rng) {}
+  Market() = default;
+  Market(const Spec &s, unsigned rng)
+      : bid(s.start), spread(s.spread), volatility(s.volatility), low(s.start / 2),
+        high(s.start * 2), seed(rng) {}
   int ask() const { return bid + spread; }
   void tick(int t) {
     seed = 1664525u * seed + 1013904223u;
     int old = bid;
-    bid = clamp(bid + int(seed >> 16) % 31 - 15, 30000, 200000);
+    bid = clamp(bid + int(seed >> 16) % (2 * volatility + 1) - volatility, low, high);
     for (int i = 0; i < 9; i++) {
       auto &v = candles[i];
       if (v.empty() || t % frames[i] == 0) {
@@ -67,21 +93,31 @@ struct Book {
   vector<Order> orders;
   vector<Fill> history;
   long long balance = 1000000;
+  long long deposit = 1000000; // balance at the last reset
+  long long realized = 0;      // every closed P/L since the reset (history keeps 100)
+  int leverage = 100;
 };
 struct Mark {
   int tool = 0, a = 0, b = 0, p = 0, q = 0;
 };
 struct Engine {
   Mark marks[symbolCount][9][maxMarks]{};
-  array<Market, symbolCount> market{{{108000, 10, 29},
-                                     {127000, 15, 61},
-                                     {66500, 12, 91},
-                                     {136500, 18, 113},
-                                     {88500, 16, 131},
-                                     {85200, 14, 151}}};
+  array<Market, symbolCount> market;
+  Engine() {
+    const unsigned seeds[symbolCount] = {29, 61, 91, 113, 131, 151, 173, 197, 211, 229, 241, 263};
+    for (int i = 0; i < symbolCount; i++)
+      market[i] = Market(specs[i], seeds[i]);
+  }
   Book books[2];
   int account = 0, t = 0, nextId = 1;
   Book &book() { return books[account]; }
+  // Starts a practice account over with a new balance and leverage.
+  void reset(int which, long long cents, int leverage) {
+    Book fresh;
+    fresh.balance = fresh.deposit = max(500LL, cents);
+    fresh.leverage = clamp(leverage, 1, 1000);
+    books[which] = fresh;
+  }
   int quote(const Order &o, bool opening) const {
     auto &m = market[o.symbol];
     return o.buy() == opening ? m.ask() : m.bid;
@@ -92,34 +128,42 @@ struct Engine {
   }
   // Converts an amount in the symbol's quote currency (cents) to USD cents.
   long long toUsd(int symbol, long long cents) const {
-    switch (quoting[symbol]) {
+    switch (specs[symbol].quote) {
     case Quote::BaseUsd:
-      return cents * 100000 / market[symbol].bid;
+      return cents * pow10(specs[symbol].digits) / max(1, market[symbol].bid);
     case Quote::Gbp:
       return cents * market[GBPUSD].bid / 100000;
+    case Quote::Jpy:
+      return cents * 1000 / max(1, market[USDJPY].bid);
     default:
       return cents;
     }
   }
-  // USD value of one unit of the base currency, in 1e-5.
-  long long baseUsd(int symbol) const {
-    switch (quoting[symbol]) {
+  // Quote-currency cents for `points` of movement on `size` hundredths of a lot.
+  static long long quoteCents(int symbol, long long points, long long size) {
+    return points * size * specs[symbol].lotUnits / pow10(specs[symbol].digits);
+  }
+  // USD value of one unit of the base (one ounce, one index contract).
+  double usdPerUnit(int symbol) const {
+    const Spec &s = specs[symbol];
+    switch (s.quote) {
     case Quote::BaseUsd:
-      return 100000;
+      return 1;
     case Quote::Gbp:
-      return market[EURUSD].bid;
+    case Quote::Jpy:
+      return market[s.baseVia].bid / 1e5;
     default:
-      return market[symbol].bid;
+      return market[symbol].bid / double(pow10(s.digits));
     }
   }
   long long profit(const Order &o) const {
-    return o.pending()
-               ? 0
-               : toUsd(o.symbol,
-                       1LL * (quote(o, false) - o.entry) * o.sign() * o.size);
+    return o.pending() ? 0
+                       : toUsd(o.symbol, quoteCents(o.symbol, quote(o, false) - o.entry,
+                                                    1LL * o.sign() * o.size));
   }
-  long long margin(const Order &o) const {
-    return 1LL * o.size * baseUsd(o.symbol) / 100;
+  // Margin in USD cents at the book's leverage.
+  long long margin(const Order &o, int leverage = 100) const {
+    return llround(o.size * specs[o.symbol].lotUnits * usdPerUnit(o.symbol) / max(1, leverage));
   }
   long long equity(const Book &b) const {
     long long e = b.balance;
@@ -131,7 +175,7 @@ struct Engine {
     long long u = 0;
     for (auto &o : b.orders)
       if (!o.pending())
-        u += margin(o);
+        u += margin(o, b.leverage);
     return u;
   }
   bool place(Order o) {
@@ -142,7 +186,7 @@ struct Engine {
         (o.sl && o.sl <= market[o.symbol].spread) || b.orders.size() >= 32)
       return false;
     o.entry = requested(o);
-    if (!o.pending() && equity(b) - used(b) + profit(o) < margin(o))
+    if (!o.pending() && equity(b) - used(b) + profit(o) < margin(o, b.leverage))
       return false;
     o.id = nextId++;
     if (o.expiry)
@@ -161,6 +205,7 @@ struct Engine {
     part.closed = t;
     auto gain = profit(part);
     b.balance += gain;
+    b.realized += gain;
     if (b.history.size() >= 100)
       b.history.erase(b.history.begin());
     b.history.push_back({part, o.pending() ? 0 : quote(o, false), gain, why});
@@ -197,7 +242,7 @@ struct Engine {
           Order fill = o;
           fill.type %= 2;
           fill.entry = quote(fill, true);
-          if (equity(b) - used(b) + profit(fill) < margin(fill)) {
+          if (equity(b) - used(b) + profit(fill) < margin(fill, b.leverage)) {
             close(b, i, o.size, "Margin");
             continue;
           }

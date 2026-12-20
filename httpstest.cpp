@@ -1,7 +1,11 @@
 // Real libcurl against tools/fake_oanda.py on 127.0.0.1, plus TLS checks
 // against the real fxPractice host with a dummy token (expects 401).
 //   httpstest <port> <ca-bundle> [wrong-ca]
+#include "VitaMT4Engine/ctbroker.hpp"
+#include "VitaMT4Engine/ctrader.hpp"
 #include "VitaMT4Engine/https.hpp"
+#include <chrono>
+#include <unistd.h>
 #include "VitaMT4Engine/oanda.hpp"
 #include <cassert>
 #include <cstdio>
@@ -68,6 +72,39 @@ int main(int argc, char **argv) {
         std::printf("https (wrong CA refused: %s): PASS\n", w.transportError.c_str());
       }
     }
+  }
+  // cTrader: the real broker session against demo.ctraderapi.com with fake
+  // application credentials must end refused, not retrying.
+  if (!std::getenv("VT_OFFLINE")) {
+    std::string ca = argv[2];
+    vt::CtraderBroker ct(
+        [ca](bool live) -> std::unique_ptr<vt::Socket> {
+          auto s = std::make_unique<vt::WsJson>();
+          if (!s->open(vt::ctrader::host(live), ca))
+            return nullptr;
+          return s;
+        },
+        [] {
+          return std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch())
+                                   .count());
+        },
+        [] { return true; }, [] { return 1u; });
+    vt::Broker::Login l;
+    l.clientId = "0_notarealclient";
+    l.clientSecret = Secret("notarealsecret");
+    l.token = Secret("notarealtoken");
+    ct.signIn(l);
+    for (int i = 0; i < 200 && ct.view().state != vt::Broker::State::Refused; i++) {
+      ct.step();
+      usleep(50000);
+    }
+    auto v = ct.view();
+    if (v.state == vt::Broker::State::Refused) {
+      assert(v.message.find("refused") != std::string::npos);
+      std::printf("ctrader (demo.ctraderapi.com, verified TLS, fake app -> %s): PASS\n", v.message.c_str());
+    } else
+      std::printf("cTrader check skipped, no answer: %s\n", v.message.c_str());
   }
   curl_global_cleanup();
 }

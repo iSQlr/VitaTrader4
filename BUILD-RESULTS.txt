@@ -1,23 +1,24 @@
-VitaTrader4 0.8 build results (2026-12-20, macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
+VitaTrader4 0.9 build results (2026-12-20, macOS host, VitaSDK arm-vita-eabi-gcc 15.2.0)
 
-Vita: cmake + build OK with -Wall -Wextra -Werror. build/VitaTrader4.vpk 4,246,338 bytes,
-  unzip -t clean, SHA-256 cfed03f7a470705dbb6f9fcc6787cec90b438e2903870029ae9e041116b686ff.
-  Linked with __sce_headroom=0x2000 (vita-elf-create needs room after the text segment).
-Desktop preview (VT_DESKTOP, SDL2 2.32 via sdl2-compat, SDL2_ttf 2.24): builds; screenshots in
-  docs/screenshots were rendered by it.
+Vita: cmake + build OK with -Wall -Wextra -Werror. build/VitaTrader4.vpk 4,313,264 bytes,
+  unzip -t clean, SHA-256 c85a8d1d50057ace84dcfff14bb10bc1288edcd6b015843333b8a1c1813cab91.
+Desktop preview (VT_DESKTOP): builds; docs/screenshots rendered by it.
 
 ./verify.sh, all under AddressSanitizer + UBSan:
-  test, controls (25,000 random inputs through the Astro UI, EA tab included), regression,
-  studytest, features, credtest, uitest (OANDA sign-in, order, edit, close, cancel, read-only
-  live, EA backtest from OANDA history, EA order on a fresh signal, single time-exit close,
-  manual trades untouched, kill switch, EA on the simulator), eatest (signals, hand-computed
-  backtest fills and costs, stop-first rule, time exits, hourly cap, daily halt, no lookahead,
-  live limits, runner), net, vault and reconnect, oanda: PASS
-  https against tools/fake_oanda.py with the real libcurl: PASS
-  https to api-fxpractice.oanda.com, certificate verified with assets/cacert.pem, dummy token
-    refused with 401: PASS
-  wrong CA file refused (Homebrew libcurl 8.x): PASS
+  test, controls (25,000 random inputs through the UI, new sign-in form), regression, studytest,
+  features (gold, Nasdaq and yen P/L and margin, leverage, $5 reset, 0.8 save migration),
+  credtest (cTrader key=value import, vault round trip of client ID/secret/token), uitest
+  (OANDA flows, EA, watchlist, $5 reset at 1:500 from the Account page, overall P/L), eatest,
+  net, vault and reconnect, oanda (12 instruments, per-instrument decimals), ctrader (sign-in
+  handshake, wrong secret and wrong account refused, streaming prices for gold and USTEC,
+  candles, deals, market and limit orders with the broker's lot sizes and minimums, cancel,
+  amend, close, rejection, lost reply found by label without resending, heartbeats, reconnect,
+  revoked token, read-only live): PASS
+  https against tools/fake_oanda.py: PASS
+  https to api-fxpractice.oanda.com, verified TLS, dummy token -> 401: PASS
+  wrong CA file refused (Homebrew libcurl): PASS
+  cTrader session to demo.ctraderapi.com:5036, verified TLS, fake app credentials ->
+    "clientId or clientSecret is incorrect", state Refused: PASS
   WSS fixture (0.3 session layer): skipped, python websockets not installed
 
-Not done: no run on a PS Vita yet; no sign-in or EA run with a real OANDA practice token, and so
-no backtest on real OANDA history.
+Not done: no run on a PS Vita; no sign-in with real cTrader or OANDA credentials.

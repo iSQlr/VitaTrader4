@@ -13,7 +13,8 @@ set(ASTRO_DESKTOP ${VT_DESKTOP} CACHE BOOL "" FORCE)
 add_subdirectory(third_party/astro astro)
 
 set(ENGINE VitaMT4Engine/session.cpp VitaMT4Engine/net.cpp VitaMT4Engine/vault.cpp
-  VitaMT4Engine/json.cpp VitaMT4Engine/oanda.cpp VitaMT4Engine/https.cpp VitaMT4Engine/broker.cpp)
+  VitaMT4Engine/json.cpp VitaMT4Engine/oanda.cpp VitaMT4Engine/https.cpp VitaMT4Engine/broker.cpp
+  VitaMT4Engine/ctrader.cpp VitaMT4Engine/ctbroker.cpp VitaMT4Engine/wsjson.cpp)
 
 if(VT_DESKTOP)
   find_package(PkgConfig REQUIRED)
@@ -53,4 +54,4 @@ set(VPK_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
   ${CMAKE_CURRENT_SOURCE_DIR}/assets/cacert.pem assets/cacert.pem)
 astro_add_assets(VPK_FILES)
-astro_create_vpk(VitaTrader4.vpk VTRD00001 "VitaTrader4" 00.80 eboot.bin ${VPK_FILES})
+astro_create_vpk(VitaTrader4.vpk VTRD00001 "VitaTrader4" 00.90 eboot.bin ${VPK_FILES})

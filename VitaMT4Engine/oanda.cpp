@@ -3,9 +3,12 @@
 namespace vt::oanda {
 using json::Value;
 namespace {
-constexpr const char *instruments[] = {"EUR_USD", "GBP_USD", "AUD_USD",
-                                       "USD_CAD", "USD_CHF", "EUR_GBP"};
-constexpr int instrumentCount = 6;
+constexpr const char *instruments[instrumentCount] = {
+    "EUR_USD", "GBP_USD", "AUD_USD", "USD_CAD", "USD_CHF", "EUR_GBP",
+    "USD_JPY", "NZD_USD", "EUR_JPY", "GBP_JPY", "XAU_USD", "NAS100_USD"};
+// Our points (engine.hpp specs) and the most decimals OANDA accepts in a price.
+constexpr int digits[instrumentCount] = {5, 5, 5, 5, 5, 5, 3, 5, 3, 3, 2, 2};
+constexpr int sendDigits[instrumentCount] = {5, 5, 5, 5, 5, 5, 3, 5, 3, 3, 2, 1};
 std::string base(const std::string &account) {
   return "/v3/accounts/" + account;
 }
@@ -21,8 +24,18 @@ bool safeId(const std::string &s) {
       return false;
   return true;
 }
-std::optional<std::int64_t> price(const Value &v) {
-  return json::fixed(v.str(), pricePlaces);
+std::optional<std::int64_t> price(const Value &v, int symbol) {
+  return json::fixed(v.str(), digitsOf(symbol));
+}
+// A price in points as text with no more decimals than OANDA allows.
+std::string priceText(std::int64_t p, int symbol) {
+  int ours = digitsOf(symbol);
+  int send = symbol >= 0 && symbol < instrumentCount ? sendDigits[symbol] : ours;
+  std::int64_t div = 1;
+  for (int i = send; i < ours; i++)
+    div *= 10;
+  std::int64_t r = (p + (p >= 0 ? div / 2 : -div / 2)) / div;
+  return json::decimal(r, send);
 }
 std::int64_t money(const Value &v) {
   return json::fixed(v.str(), 2).value_or(0);
@@ -76,19 +89,23 @@ Trade trade(const Value &t) {
   out.units = json::fixed(t["currentUnits"].str(), 0).value_or(0);
   if (out.units == 0)
     out.units = json::fixed(t["initialUnits"].str(), 0).value_or(0);
-  out.price = price(t["price"]).value_or(0);
-  out.sl = price(t["stopLossOrder"]["price"]).value_or(0);
-  out.tp = price(t["takeProfitOrder"]["price"]).value_or(0);
-  out.trail = price(t["trailingStopLossOrder"]["distance"]).value_or(0);
+  int s = out.symbol;
+  out.price = price(t["price"], s).value_or(0);
+  out.sl = price(t["stopLossOrder"]["price"], s).value_or(0);
+  out.tp = price(t["takeProfitOrder"]["price"], s).value_or(0);
+  out.trail = price(t["trailingStopLossOrder"]["distance"], s).value_or(0);
   out.unrealized = money(t["unrealizedPL"]);
   out.realized = money(t["realizedPL"]);
   out.openTime = when(t["openTime"]);
   out.closeTime = when(t["closeTime"]);
-  out.closePrice = price(t["averageClosePrice"]).value_or(0);
+  out.closePrice = price(t["averageClosePrice"], s).value_or(0);
   return out;
 }
 } // namespace
 
+int digitsOf(int symbol) {
+  return symbol >= 0 && symbol < instrumentCount ? digits[symbol] : 5;
+}
 const char *restHost(Env e) {
   return e == Env::Live ? "https://api-fxtrade.oanda.com"
                         : "https://api-fxpractice.oanda.com";
@@ -149,7 +166,7 @@ Request createOrder(const std::string &a, const NewOrder &o) {
   if (o.type == NewOrder::Market)
     b += ",\"timeInForce\":\"FOK\"";
   else {
-    b += ",\"price\":\"" + json::decimal(o.price, pricePlaces) + "\"";
+    b += ",\"price\":\"" + priceText(o.price, o.symbol) + "\"";
     if (o.expiry > 0)
       b += ",\"timeInForce\":\"GTD\",\"gtdTime\":\"" + rfc3339(o.expiry) + "\"";
     else
@@ -157,14 +174,14 @@ Request createOrder(const std::string &a, const NewOrder &o) {
   }
   b += ",\"positionFill\":\"DEFAULT\"";
   if (o.sl > 0)
-    b += ",\"stopLossOnFill\":{\"price\":\"" + json::decimal(o.sl, pricePlaces) +
+    b += ",\"stopLossOnFill\":{\"price\":\"" + priceText(o.sl, o.symbol) +
          "\",\"timeInForce\":\"GTC\"}";
   if (o.tp > 0)
-    b += ",\"takeProfitOnFill\":{\"price\":\"" + json::decimal(o.tp, pricePlaces) +
+    b += ",\"takeProfitOnFill\":{\"price\":\"" + priceText(o.tp, o.symbol) +
          "\",\"timeInForce\":\"GTC\"}";
   if (o.trail > 0)
     b += ",\"trailingStopLossOnFill\":{\"distance\":\"" +
-         json::decimal(o.trail, pricePlaces) + "\",\"timeInForce\":\"GTC\"}";
+         priceText(o.trail, o.symbol) + "\",\"timeInForce\":\"GTC\"}";
   if (!o.clientId.empty())
     b += ",\"clientExtensions\":{\"id\":" + json::quote(o.clientId) +
          ",\"tag\":\"vt4\"},\"tradeClientExtensions\":{\"id\":" +
@@ -180,9 +197,9 @@ Request closeTrade(const std::string &a, const std::string &t, std::int64_t unit
   return {"PUT", base(a) + "/trades/" + t + "/close", "{\"units\":" + u + "}"};
 }
 Request setTradeLevels(const std::string &a, const std::string &t, std::int64_t sl,
-                       std::int64_t tp) {
-  auto level = [](std::int64_t p) {
-    return p > 0 ? "{\"price\":\"" + json::decimal(p, pricePlaces) +
+                       std::int64_t tp, int symbol) {
+  auto level = [symbol](std::int64_t p) {
+    return p > 0 ? "{\"price\":\"" + priceText(p, symbol) +
                        "\",\"timeInForce\":\"GTC\"}"
                  : std::string("null");
   };
@@ -234,12 +251,12 @@ std::optional<std::vector<Quote>> parsePricing(const std::string &text) {
   for (auto &p : (*v)["prices"].items) {
     Quote q;
     q.symbol = symbolOf(p["instrument"].str());
-    auto bid = price(p["bids"][0]["price"]);
-    auto ask = price(p["asks"][0]["price"]);
+    auto bid = price(p["bids"][0]["price"], q.symbol);
+    auto ask = price(p["asks"][0]["price"], q.symbol);
     if (!bid)
-      bid = price(p["closeoutBid"]);
+      bid = price(p["closeoutBid"], q.symbol);
     if (!ask)
-      ask = price(p["closeoutAsk"]);
+      ask = price(p["closeoutAsk"], q.symbol);
     if (q.symbol < 0 || !bid || !ask || *bid <= 0 || *ask < *bid)
       continue;
     q.bid = *bid;
@@ -251,14 +268,15 @@ std::optional<std::vector<Quote>> parsePricing(const std::string &text) {
   }
   return out;
 }
-std::optional<std::vector<Candle>> parseCandles(const std::string &text) {
+std::optional<std::vector<Candle>> parseCandles(const std::string &text, int symbol) {
   auto v = body(text);
   if (!v || (*v)["candles"].type != Value::Array)
     return std::nullopt;
   std::vector<Candle> out;
   for (auto &c : (*v)["candles"].items) {
     const Value &m = c["mid"];
-    auto o = price(m["o"]), h = price(m["h"]), l = price(m["l"]), cl = price(m["c"]);
+    auto o = price(m["o"], symbol), h = price(m["h"], symbol), l = price(m["l"], symbol),
+         cl = price(m["c"], symbol);
     if (!o || !h || !l || !cl || *l > *h || *o < *l || *o > *h || *cl < *l || *cl > *h)
       return std::nullopt;
     Candle k;
@@ -300,9 +318,9 @@ std::optional<std::vector<Pending>> parsePending(const std::string &text) {
     p.instrument = o["instrument"].str();
     p.symbol = symbolOf(p.instrument);
     p.units = json::fixed(o["units"].str(), 0).value_or(0);
-    p.price = price(o["price"]).value_or(0);
-    p.sl = price(o["stopLossOnFill"]["price"]).value_or(0);
-    p.tp = price(o["takeProfitOnFill"]["price"]).value_or(0);
+    p.price = price(o["price"], p.symbol).value_or(0);
+    p.sl = price(o["stopLossOnFill"]["price"], p.symbol).value_or(0);
+    p.tp = price(o["takeProfitOnFill"]["price"], p.symbol).value_or(0);
     if (safeId(p.id))
       out.push_back(p);
   }
@@ -335,7 +353,7 @@ std::string describe(const Response &r) {
   return "OANDA " + std::to_string(r.status) + (message.empty() ? "" : ": " + message);
 }
 
-OrderResult parseOrder(const Response &r) {
+OrderResult parseOrder(const Response &r, int symbol) {
   OrderResult out;
   if (ambiguous(r)) {
     out.outcome = Outcome::Unknown;
@@ -355,7 +373,7 @@ OrderResult parseOrder(const Response &r) {
   if (fill.type == Value::Object) {
     out.outcome = Outcome::Filled;
     out.tradeId = fill["tradeOpened"]["tradeID"].str();
-    out.price = price(fill["price"]).value_or(0);
+    out.price = price(fill["price"], symbol).value_or(0);
   } else if (cancel.type == Value::Object) {
     out.outcome = Outcome::Cancelled;
     out.message = cancel["reason"].str();
@@ -461,7 +479,7 @@ Result<std::vector<Candle>> getCandles(Transport &t, const std::string &a, int s
   if (!ok(r))
     return fail<std::vector<Candle>>(r);
   Result<std::vector<Candle>> out;
-  out.value = parseCandles(r.body);
+  out.value = parseCandles(r.body, symbol);
   if (!out.value)
     out.error = "Unexpected reply from OANDA";
   return out;
@@ -505,6 +523,11 @@ Result<std::vector<Trade>> getClosed(Transport &t, const std::string &a, int cou
 OrderResult placeOrder(Transport &t, const std::string &a, NewOrder o,
                        std::int64_t now) {
   OrderResult out;
+  if (o.units == 0 && o.size > 0) {
+    out.outcome = Outcome::Rejected;
+    out.message = "Volume is below one unit at OANDA: raise it";
+    return out;
+  }
   if (!safeId(a) || instrumentOf(o.symbol).empty() || o.units == 0 ||
       (o.type != NewOrder::Market && o.price <= 0)) {
     out.outcome = Outcome::Rejected;
@@ -518,7 +541,7 @@ OrderResult placeOrder(Transport &t, const std::string &a, NewOrder o,
     out.message = "Bad client order ID";
     return out;
   }
-  out = parseOrder(t.send(createOrder(a, o)));
+  out = parseOrder(t.send(createOrder(a, o)), o.symbol);
   if (out.outcome == Outcome::Unknown) {
     std::string first = out.message;
     out = parseLookup(t.send(lookup(a, o.clientId)));
@@ -549,10 +572,10 @@ Result<bool> closeTradeUnits(Transport &t, const std::string &a, const std::stri
   return write(t, closeTrade(a, id, units));
 }
 Result<bool> modifyTrade(Transport &t, const std::string &a, const std::string &id,
-                         std::int64_t sl, std::int64_t tp) {
+                         std::int64_t sl, std::int64_t tp, int symbol) {
   if (!safeId(a) || !safeId(id) || sl < 0 || tp < 0)
     return bad<bool>();
-  return write(t, setTradeLevels(a, id, sl, tp));
+  return write(t, setTradeLevels(a, id, sl, tp, symbol));
 }
 Result<bool> cancel(Transport &t, const std::string &a, const std::string &id) {
   if (!safeId(a) || !safeId(id))

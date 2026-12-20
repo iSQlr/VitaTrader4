@@ -40,8 +40,8 @@ const char *pricingBody = R"({"time":"1700000001.000000000","prices":[
    "closeoutBid":"1.10521","closeoutAsk":"1.10535"},
   {"type":"PRICE","instrument":"USD_CHF","time":"1700000000.5","status":"non-tradeable",
    "bids":[],"asks":[],"closeoutBid":"0.88501","closeoutAsk":"0.88519"},
-  {"type":"PRICE","instrument":"XAU_USD","time":"1700000000.5","tradeable":true,
-   "bids":[{"price":"2000.10"}],"asks":[{"price":"2000.50"}]}]})";
+  {"type":"PRICE","instrument":"XAG_USD","time":"1700000000.5","tradeable":true,
+   "bids":[{"price":"30.101"}],"asks":[{"price":"30.125"}]}]})";
 const char *candleBody = R"({"instrument":"EUR_USD","granularity":"M5","candles":[
   {"complete":true,"volume":12,"time":"1700000000.000000000","mid":{"o":"1.10500","h":"1.10560","l":"1.10490","c":"1.10550"}},
   {"complete":false,"volume":3,"time":"1700000300.000000000","mid":{"o":"1.10550","h":"1.10570","l":"1.10540","c":"1.10565"}}]})";
@@ -75,9 +75,23 @@ void testJson() {
 
 void testRequests() {
   const std::string a = "101-004-1234567-001";
-  assert(instrumentOf(0) == "EUR_USD" && instrumentOf(5) == "EUR_GBP" && instrumentOf(6).empty());
-  assert(symbolOf("USD_CAD") == 3 && symbolOf("XAU_USD") == -1);
-  auto p = pricing(a, {0, 1, 9});
+  assert(instrumentOf(0) == "EUR_USD" && instrumentOf(5) == "EUR_GBP" && instrumentOf(12).empty());
+  assert(instrumentOf(6) == "USD_JPY" && instrumentOf(10) == "XAU_USD" && instrumentOf(11) == "NAS100_USD");
+  assert(symbolOf("USD_CAD") == 3 && symbolOf("XAU_USD") == 10 && symbolOf("XAG_USD") == -1);
+  assert(digitsOf(0) == 5 && digitsOf(6) == 3 && digitsOf(10) == 2 && digitsOf(11) == 2);
+  // Prices go out with each instrument's own decimals; the Nasdaq at OANDA's 1.
+  NewOrder g;
+  g.type = NewOrder::Limit, g.symbol = 10, g.units = 1, g.price = 265012, g.sl = 264000;
+  auto gb = json::parse(createOrder(a, g).body).value()["order"];
+  assert(gb["price"].str() == "2650.12" && gb["stopLossOnFill"]["price"].str() == "2640.00");
+  g.symbol = 11, g.price = 2100046, g.sl = 2099954;
+  gb = json::parse(createOrder(a, g).body).value()["order"];
+  assert(gb["price"].str() == "21000.5" && gb["stopLossOnFill"]["price"].str() == "20999.5");
+  g.symbol = 6, g.price = 150512, g.sl = 0;
+  assert(json::parse(createOrder(a, g).body).value()["order"]["price"].str() == "150.512");
+  assert(json::parse(setTradeLevels(a, "1", 264000, 0, 10).body).value()["stopLoss"]["price"].str() ==
+         "2640.00");
+  auto p = pricing(a, {0, 1, 12});
   assert(p.path == "/v3/accounts/" + a + "/pricing?instruments=EUR_USD%2CGBP_USD");
   auto c = candles(a, 1, 8, 99999);
   assert(c.path.find("/instruments/GBP_USD/candles?price=M&granularity=M&count=5000") !=
@@ -131,6 +145,11 @@ void testParsers() {
   assert((*q)[0].symbol == 0 && (*q)[0].bid == 110521 && (*q)[0].ask == 110535 &&
          (*q)[0].tradeable && (*q)[0].time == 1700000000);
   assert((*q)[1].symbol == 4 && (*q)[1].bid == 88501 && !(*q)[1].tradeable);
+  auto jpy = parsePricing(R"({"prices":[{"instrument":"USD_JPY","tradeable":true,"time":"1.0",
+    "bids":[{"price":"150.512"}],"asks":[{"price":"150.524"}]},{"instrument":"NAS100_USD","tradeable":true,
+    "time":"1.0","bids":[{"price":"21000.4"}],"asks":[{"price":"21001.6"}]}]})");
+  assert(jpy && jpy->size() == 2 && (*jpy)[0].bid == 150512 && (*jpy)[1].bid == 2100040 &&
+         (*jpy)[1].ask == 2100160);
   auto k = parseCandles(candleBody);
   assert(k && k->size() == 2 && (*k)[0].h == 110560 && (*k)[0].complete && !(*k)[1].complete);
   // High below low, or time going backwards, is refused outright.
@@ -248,10 +267,10 @@ struct Rig {
   int made = 0;
   Fake *last = nullptr;
   std::function<Response(const Request &)> server;
-  std::unique_ptr<Broker> b;
+  std::unique_ptr<OandaBroker> b;
   static std::uint32_t mid() { return 0x80000000u; }
   Rig() {
-    b.reset(new Broker(
+    b.reset(new OandaBroker(
         [this](Env, const Secret &token) -> std::unique_ptr<Transport> {
           assert(token.reveal() == "0123456789abcdef-0123456789abcdef");
           made++;
@@ -393,7 +412,7 @@ void testThread() {
   // The real thread: sign in, see prices, stop cleanly.
   Fake *shared = nullptr;
   std::mutex m;
-  Broker b(
+  OandaBroker b(
       [&](Env, const Secret &) -> std::unique_ptr<Transport> {
         auto f = std::make_unique<Fake>();
         f->reply = healthy;

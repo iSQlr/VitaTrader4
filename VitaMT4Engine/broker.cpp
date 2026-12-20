@@ -4,7 +4,7 @@
 #include <unistd.h>
 namespace vt {
 using namespace oanda;
-struct Broker::Impl {
+struct OandaBroker::Impl {
   Factory factory;
   Clock clock;
   LinkUp linkUp;
@@ -77,7 +77,7 @@ struct Broker::Impl {
       ok = r.outcome == Outcome::Filled || r.outcome == Outcome::Pending;
       switch (r.outcome) {
       case Outcome::Filled:
-        return "Filled" + (r.price ? " at " + json::decimal(r.price, pricePlaces) : "") +
+        return "Filled" + (r.price ? " at " + json::decimal(r.price, digitsOf(c.order.symbol)) : "") +
                (r.tradeId.empty() ? "" : ", trade " + r.tradeId);
       case Outcome::Pending:
         return "Order " + r.orderId + " is pending";
@@ -98,7 +98,7 @@ struct Broker::Impl {
       return ok ? "Closed trade " + c.id : r.error;
     }
     case Command::Modify: {
-      auto r = modifyTrade(*transport, accountId, c.id, c.sl, c.tp);
+      auto r = modifyTrade(*transport, accountId, c.id, c.sl, c.tp, c.order.symbol);
       ok = bool(r);
       return ok ? "Levels saved on trade " + c.id : r.error;
     }
@@ -123,11 +123,11 @@ const char *stateName(Broker::State s) {
   }
 }
 
-Broker::Broker(Factory f, Clock c, LinkUp l, Reconnect::Random r)
+OandaBroker::OandaBroker(Factory f, Clock c, LinkUp l, Reconnect::Random r)
     : d(new Impl(std::move(f), std::move(c), std::move(l), r)) {}
-Broker::~Broker() { stop(); }
+OandaBroker::~OandaBroker() { stop(); }
 
-void Broker::signIn(Env env, const Secret &token, const std::string &account) {
+void OandaBroker::signIn(Env env, const Secret &token, const std::string &account) {
   std::lock_guard<std::mutex> g(d->lock);
   d->wanted = true;
   d->generation++;
@@ -138,10 +138,14 @@ void Broker::signIn(Env env, const Secret &token, const std::string &account) {
   d->view = View{};
   d->view.state = State::Connecting;
   d->view.live = env == Env::Live;
+  d->view.venue = env == Env::Live ? "OANDA fxTrade" : "OANDA fxPractice";
   d->view.message = "Signing in to OANDA";
   d->view.seq++;
 }
-void Broker::signOut() {
+void OandaBroker::signIn(const Login &l) {
+  signIn(l.live ? Env::Live : Env::Practice, l.token, l.account);
+}
+void OandaBroker::signOut() {
   std::lock_guard<std::mutex> g(d->lock);
   d->wanted = false;
   d->generation++;
@@ -152,26 +156,26 @@ void Broker::signOut() {
   d->view.message = "Signed out";
   d->view.seq = seq;
 }
-void Broker::watch(int symbol, int frame) {
+void OandaBroker::watch(int symbol, int frame) {
   std::lock_guard<std::mutex> g(d->lock);
   d->watchSymbol = symbol;
   d->watchFrame = frame;
 }
-void Broker::watchEa(int symbol) {
+void OandaBroker::watchEa(int symbol) {
   std::lock_guard<std::mutex> g(d->lock);
   d->eaWanted = symbol;
 }
-void Broker::loadHistory(int symbol) {
+void OandaBroker::loadHistory(int symbol) {
   std::lock_guard<std::mutex> g(d->lock);
   d->historyFor = symbol;
   d->view.historyLoading = symbol >= 0;
   d->view.seq++;
 }
-void Broker::refreshHistory() {
+void OandaBroker::refreshHistory() {
   std::lock_guard<std::mutex> g(d->lock);
   d->historyWanted = true;
 }
-bool Broker::submit(const Command &c, std::string &why) {
+bool OandaBroker::submit(const Command &c, std::string &why) {
   std::lock_guard<std::mutex> g(d->lock);
   if (d->view.state != State::Online)
     why = "Not signed in to OANDA";
@@ -189,16 +193,16 @@ bool Broker::submit(const Command &c, std::string &why) {
   }
   return false;
 }
-Broker::View Broker::view() const {
+Broker::View OandaBroker::view() const {
   std::lock_guard<std::mutex> g(d->lock);
   return d->view;
 }
-std::uint64_t Broker::seq() const {
+std::uint64_t OandaBroker::seq() const {
   std::lock_guard<std::mutex> g(d->lock);
   return d->view.seq;
 }
 
-void Broker::step() {
+void OandaBroker::step() {
   std::uint64_t now = d->clock();
   bool wanted;
   std::uint64_t generation;
@@ -321,12 +325,12 @@ void Broker::step() {
   }
   if (now >= d->nextPrice) {
     d->nextPrice = now + priceMs;
-    auto r = getPricing(*d->transport, d->accountId, {0, 1, 2, 3, 4, 5});
+    auto r = getPricing(*d->transport, d->accountId, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
     if (!d->handle(r, now))
       return;
     d->publish([&](View &v) {
       for (auto &q : *r.value)
-        if (q.symbol >= 0 && q.symbol < 6)
+        if (q.symbol >= 0 && q.symbol < instrumentCount)
           v.quotes[q.symbol] = q;
       v.quoteMs = now;
     });
@@ -406,8 +410,8 @@ void Broker::step() {
   }
 }
 
-void *Broker::run(void *self) {
-  auto *b = static_cast<Broker *>(self);
+void *OandaBroker::run(void *self) {
+  auto *b = static_cast<OandaBroker *>(self);
   while (b->d->running.load()) {
     b->step();
     usleep(100 * 1000);
@@ -415,7 +419,7 @@ void *Broker::run(void *self) {
   return nullptr;
 }
 
-bool Broker::start() {
+bool OandaBroker::start() {
   if (d->started)
     return true;
   d->running = true;
@@ -429,7 +433,7 @@ bool Broker::start() {
     d->running = false;
   return d->started;
 }
-void Broker::stop() {
+void OandaBroker::stop() {
   if (!d || !d->started)
     return;
   d->running = false;

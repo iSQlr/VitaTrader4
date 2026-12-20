@@ -125,4 +125,93 @@ int main() {
   remove("migrate.b");
   assert(!storage::load("migrate", again, p));
   remove("migrate.a");
+
+  // New instruments: P/L and margin in their own units.
+  Engine x;
+  x.market[GBPUSD].bid = 130000;
+  x.market[USDJPY].bid = 150000; // USDJPY 150.000
+  x.market[10].bid = 265000;     // gold 2650.00
+  x.market[11].bid = 2100000;    // Nasdaq 21000.00
+  // Gold: 1 lot = 100 oz, so $1.00 on one lot is $100.00; 0.01 lot pays $1.00.
+  assert(Engine::quoteCents(10, 100, 1) == 100);
+  assert(Engine::quoteCents(10, 100, 100) == 10000);
+  // Nasdaq: 1 lot = $1 per index point; 0.01 lot over 100 index points = $1.00.
+  assert(Engine::quoteCents(11, 10000, 1) == 100);
+  // USDJPY: 100 points (0.100 yen) on one lot = 10,000 yen = $66.66 at 150.
+  assert(Engine::quoteCents(6, 100, 100) == 1000000);
+  assert(x.toUsd(6, 1000000) == 6666);
+  // EURJPY converts yen through USDJPY too.
+  assert(x.toUsd(8, 1500000) == 10000);
+  Order g;
+  g.size = 1, g.symbol = 10; // 0.01 lot of gold: 1 oz, $2,650 notional
+  assert(x.margin(g, 100) == 2650 && x.margin(g, 500) == 530);
+  g.symbol = 11; // 0.01 Nasdaq contract: $210 notional
+  assert(x.margin(g, 100) == 210);
+  g.symbol = 9; // GBPJPY, base priced through GBPUSD: 1,000 GBP at 1.30
+  assert(x.margin(g, 100) == 1300);
+  // A $5 account at 1:500 can open 0.01 lot of EURUSD (about $2.16 margin).
+  x.reset(0, 500, 500);
+  assert(x.books[0].balance == 500 && x.books[0].deposit == 500 && x.books[0].leverage == 500);
+  x.account = 0;
+  Order tiny;
+  tiny.size = 1, tiny.sl = 0, tiny.tp = 0;
+  assert(x.place(tiny));
+  x.closeAll();
+  assert(x.books[0].realized == x.books[0].balance - 500);
+  x.reset(1, 1, 100); // below the minimum becomes $5
+  assert(x.books[1].balance == 500);
+  // Gold moves in its own steps in the simulator and stays positive.
+  for (int i = 0; i < 2000; i++)
+    x.advance();
+  assert(x.market[10].bid >= 265000 / 2 && x.market[11].bid > 1000000);
+
+  // Migration: a 0.5-0.8 save (six symbols) loads; new symbols start fresh.
+  Engine w;
+  for (int i = 0; i < 300; i++)
+    w.advance();
+  Order held;
+  assert(w.place(held));
+  w.close(w.book(), 0, 1, "Manual");
+  auto &v4 = storage::v4;
+  memset(&v4, 0, sizeof v4);
+  v4.magic = storage::magicV4;
+  v4.seq = 9;
+  v4.prefs = {1, 2, 48, 0, 3, 1};
+  v4.t = w.t;
+  v4.nextId = w.nextId;
+  for (int i = 0; i < 6; i++) {
+    v4.seeds[i] = w.market[i].seed;
+    v4.prices[i] = w.market[i].bid;
+    for (int j = 0; j < 9; j++) {
+      auto &c = w.market[i].candles[j];
+      v4.counts[i][j] = int(c.size());
+      std::copy(c.begin(), c.end(), v4.bars[i][j]);
+    }
+  }
+  v4.books[0].balance = w.books[0].balance;
+  v4.books[0].h = 1;
+  v4.books[0].history[0] = {w.books[0].history[0].order, w.books[0].history[0].price,
+                            w.books[0].history[0].cents, 2};
+  v4.books[1].balance = 1000000;
+  crc = storage::checksum(v4);
+  f = fopen("migrate4.a", "wb");
+  fwrite(&v4, sizeof v4, 1, f);
+  fwrite(&crc, sizeof crc, 1, f);
+  fclose(f);
+  remove("migrate4.b");
+  Engine fresh4;
+  storage::Settings p4{};
+  assert(storage::load("migrate4", fresh4, p4));
+  assert(p4.sym == 1 && p4.contrast == 1 && p4.watch == storage::Settings::allSymbols);
+  assert(fresh4.market[5].bid == w.market[5].bid && fresh4.market[10].bid == specs[10].start);
+  assert(fresh4.books[0].history.size() == 1 && fresh4.books[0].leverage == 100 &&
+         fresh4.books[0].deposit == 1000000 &&
+         fresh4.books[0].realized == w.books[0].history[0].cents);
+  p4.watch = 0b100000000101; // EURUSD, AUDUSD, Nasdaq
+  assert(storage::save("migrate4", fresh4, p4));
+  storage::Settings back{};
+  Engine again4;
+  assert(storage::load("migrate4", again4, back) && back.watch == 0b100000000101);
+  remove("migrate4.a");
+  remove("migrate4.b");
 }

@@ -1,5 +1,5 @@
 #pragma once
-// Background OANDA session: signs in, keeps prices, the account summary,
+// Broker sessions. OandaBroker is the OANDA v20 session: signs in, keeps prices, the account summary,
 // trades, orders and the watched chart's candles fresh, and runs one user
 // command at a time. The UI thread only calls the public methods; everything
 // that touches the network runs in step(), on the worker thread (or directly
@@ -22,13 +22,20 @@
 #include <string>
 #include <vector>
 namespace vt {
+// A broker session as the UI sees it. OandaBroker and CtraderBroker
+// implement it; prices are integers in 1e-5 and money is in cents.
 class Broker {
 public:
-  using Factory =
-      std::function<std::unique_ptr<oanda::Transport>(oanda::Env, const Secret &)>;
   using Clock = std::function<std::uint64_t()>; // monotonic milliseconds
   using LinkUp = std::function<bool()>;
   enum class State { Off, Connecting, Online, Retrying, Refused };
+  struct Login {
+    bool live = false;
+    std::string account;          // OANDA account ID or cTrader account number
+    Secret token;                 // OANDA API token or cTrader access token
+    std::string clientId;         // cTrader Open API application
+    Secret clientSecret;
+  };
   struct Command {
     enum Kind { None, Order, Close, Modify, Cancel } kind = None;
     oanda::NewOrder order;
@@ -39,9 +46,10 @@ public:
   struct View {
     State state = State::Off;
     std::string message;
+    std::string venue;         // "OANDA fxPractice", "IC Markets cTrader demo"
     bool live = false;
     oanda::Account account;
-    oanda::Quote quotes[6];
+    oanda::Quote quotes[oanda::instrumentCount]; // by symbol index
     std::uint64_t quoteMs = 0; // when prices last arrived
     std::vector<oanda::Trade> trades, closed;
     std::vector<oanda::Pending> pending;
@@ -62,34 +70,52 @@ public:
                                  candleMs = 15000;
   static constexpr int candleCount = 300, eaCount = 120, historyCount = 5000;
   static constexpr std::uint64_t eaMs = 5000;
-
-  Broker(Factory f, Clock c, LinkUp l, Reconnect::Random r);
-  ~Broker();
-  Broker(const Broker &) = delete;
-  Broker &operator=(const Broker &) = delete;
+  virtual ~Broker() = default;
 
   // ---- UI thread
-  void signIn(oanda::Env env, const Secret &token, const std::string &account);
-  void signOut();
-  void watch(int symbol, int frame);
+  virtual void signIn(const Login &l) = 0;
+  virtual void signOut() = 0;
+  virtual void watch(int symbol, int frame) = 0;
   // False (with a reason in `why`) when it can't be queued.
-  bool submit(const Command &c, std::string &why);
-  void refreshHistory();
-  void watchEa(int symbol); // -1 stops the EA feed
-  void loadHistory(int symbol);
-  View view() const;
-  std::uint64_t seq() const;
-  // Runs step() on a thread every 100 ms until stop().
-  bool start();
-  void stop();
-
+  virtual bool submit(const Command &c, std::string &why) = 0;
+  virtual void refreshHistory() = 0;
+  virtual void watchEa(int symbol) = 0; // -1 stops the EA feed
+  virtual void loadHistory(int symbol) = 0;
+  virtual View view() const = 0;
+  virtual std::uint64_t seq() const = 0;
+  // Runs step() on a thread until stop().
+  virtual bool start() = 0;
+  virtual void stop() = 0;
   // ---- worker
-  void step();
+  virtual void step() = 0;
+};
+const char *stateName(Broker::State s);
+
+class OandaBroker : public Broker {
+public:
+  using Factory =
+      std::function<std::unique_ptr<oanda::Transport>(oanda::Env, const Secret &)>;
+  OandaBroker(Factory f, Clock c, LinkUp l, Reconnect::Random r);
+  ~OandaBroker() override;
+  OandaBroker(const OandaBroker &) = delete;
+  OandaBroker &operator=(const OandaBroker &) = delete;
+  void signIn(const Login &l) override;
+  void signIn(oanda::Env env, const Secret &token, const std::string &account);
+  void signOut() override;
+  void watch(int symbol, int frame) override;
+  bool submit(const Command &c, std::string &why) override;
+  void refreshHistory() override;
+  void watchEa(int symbol) override;
+  void loadHistory(int symbol) override;
+  View view() const override;
+  std::uint64_t seq() const override;
+  bool start() override;
+  void stop() override;
+  void step() override;
 
 private:
   static void *run(void *self);
   struct Impl;
   std::unique_ptr<Impl> d;
 };
-const char *stateName(Broker::State s);
 } // namespace vt

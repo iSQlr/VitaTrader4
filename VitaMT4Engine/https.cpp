@@ -54,7 +54,7 @@ CurlTransport::CurlTransport(std::string base, const Secret &token,
             curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
             curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, 10000L) == CURLE_OK &&
             curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, timeoutMs) == CURLE_OK &&
-            curl_easy_setopt(h, CURLOPT_USERAGENT, "VitaTrader4/0.8") == CURLE_OK &&
+            curl_easy_setopt(h, CURLOPT_USERAGENT, "VitaTrader4/0.9") == CURLE_OK &&
             curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, collect) == CURLE_OK;
 #if LIBCURL_VERSION_NUM >= 0x075500
   ok = ok && curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR,

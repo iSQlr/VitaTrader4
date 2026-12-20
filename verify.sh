@@ -29,7 +29,8 @@ done
 ar rcs "$work/libastro_null.a" "$work"/astro/*.o
 
 engine=(VitaMT4Engine/session.cpp VitaMT4Engine/vault.cpp VitaMT4Engine/broker.cpp
-        VitaMT4Engine/oanda.cpp VitaMT4Engine/json.cpp VitaMT4Engine/https.cpp VitaMT4Engine/net.cpp)
+        VitaMT4Engine/oanda.cpp VitaMT4Engine/json.cpp VitaMT4Engine/https.cpp VitaMT4Engine/net.cpp
+        VitaMT4Engine/ctbroker.cpp VitaMT4Engine/ctrader.cpp VitaMT4Engine/wsjson.cpp)
 build() { # name sources...
   local name=$1; shift
   "${cxx[@]}" -I$A/include ${inc[@]+"${inc[@]}"} "$@" -L"$work" -lastro_null ${lib[@]+"${lib[@]}"} -lcrypto -lcurl -o "$work/$name"
@@ -47,6 +48,8 @@ build vaulttest vaulttest.cpp VitaMT4Engine/vault.cpp
 echo "vault and reconnect PASS"
 build oandatest oandatest.cpp "${engine[@]}"
 "$work/oandatest"
+build ctradertest ctradertest.cpp "${engine[@]}"
+"$work/ctradertest"
 
 # libcurl against the local fake OANDA, then TLS against the real host.
 curlinc=() curllib=() wrong=()
@@ -59,7 +62,7 @@ if [ -n "$curlp" ] && [ -d "$curlp/lib" ]; then
   wrong=("$work/wrong-ca.pem")
 fi
 "${cxx[@]}" ${curlinc[@]+"${curlinc[@]}"} ${inc[@]+"${inc[@]}"} httpstest.cpp VitaMT4Engine/https.cpp VitaMT4Engine/oanda.cpp \
-  VitaMT4Engine/json.cpp VitaMT4Engine/vault.cpp ${curllib[@]+"${curllib[@]}"} ${lib[@]+"${lib[@]}"} -lcurl -lcrypto -o "$work/httpstest"
+  VitaMT4Engine/json.cpp VitaMT4Engine/vault.cpp VitaMT4Engine/ctbroker.cpp VitaMT4Engine/ctrader.cpp VitaMT4Engine/wsjson.cpp ${curllib[@]+"${curllib[@]}"} ${lib[@]+"${lib[@]}"} -lcurl -lcrypto -o "$work/httpstest"
 python3 tools/fake_oanda.py > "$work/port" &
 server=$!
 disown "$server" 2>/dev/null || true

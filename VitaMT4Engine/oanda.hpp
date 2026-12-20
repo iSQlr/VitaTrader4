@@ -20,7 +20,9 @@ std::string instrumentOf(int symbol);
 int symbolOf(const std::string &instrument); // -1 if not one of ours
 // Candle granularity for our 9 chart periods (M1 ... MN).
 const char *granularityOf(int frame);
-constexpr int pricePlaces = 5;
+// Prices are integers in each symbol's points: 10^-digitsOf(symbol).
+int digitsOf(int symbol);
+constexpr int instrumentCount = 12;
 
 struct Request {
   std::string method, path, body;
@@ -70,10 +72,11 @@ struct Pending {
 struct NewOrder {
   enum Type { Market, Limit, Stop } type = Market;
   int symbol = 0;
-  std::int64_t units = 0;      // signed, non-zero
+  std::int64_t units = 0;      // signed, non-zero (OANDA)
+  int size = 0;                // hundredths of a lot, unsigned (cTrader uses the broker's lot size)
   std::int64_t price = 0;      // Limit and Stop only
   std::int64_t sl = 0, tp = 0; // absolute prices, 0 = none
-  std::int64_t trail = 0;      // trailing distance in 1e-5, 0 = none
+  std::int64_t trail = 0;      // trailing distance in points, 0 = none
   std::int64_t expiry = 0;     // unix seconds for GTD, 0 = good till cancelled
   std::string clientId;
 };
@@ -97,17 +100,17 @@ Request lookup(const std::string &account, const std::string &clientId);
 Request closeTrade(const std::string &account, const std::string &trade,
                    std::int64_t units); // 0 = all
 Request setTradeLevels(const std::string &account, const std::string &trade,
-                       std::int64_t sl, std::int64_t tp); // 0 removes
+                       std::int64_t sl, std::int64_t tp, int symbol = 0); // 0 removes
 Request cancelOrder(const std::string &account, const std::string &order);
 
 // ---- responses (nullopt when the body is not what OANDA documents)
 std::optional<std::vector<std::string>> parseAccounts(const std::string &body);
 std::optional<Account> parseSummary(const std::string &body);
 std::optional<std::vector<Quote>> parsePricing(const std::string &body);
-std::optional<std::vector<Candle>> parseCandles(const std::string &body);
+std::optional<std::vector<Candle>> parseCandles(const std::string &body, int symbol = 0);
 std::optional<std::vector<Trade>> parseTrades(const std::string &body);
 std::optional<std::vector<Pending>> parsePending(const std::string &body);
-OrderResult parseOrder(const Response &r);
+OrderResult parseOrder(const Response &r, int symbol = 0);
 OrderResult parseLookup(const Response &r);
 // A short, user-facing reason for a failed response.
 std::string describe(const Response &r);
@@ -145,7 +148,7 @@ Result<bool> closeTradeUnits(Transport &t, const std::string &account,
                              const std::string &trade, std::int64_t units);
 Result<bool> modifyTrade(Transport &t, const std::string &account,
                          const std::string &trade, std::int64_t sl,
-                         std::int64_t tp);
+                         std::int64_t tp, int symbol = 0);
 Result<bool> cancel(Transport &t, const std::string &account,
                     const std::string &order);
 } // namespace vt::oanda

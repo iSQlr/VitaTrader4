@@ -1,4 +1,4 @@
-// VitaTrader4: practice simulator and OANDA v20 client for the PS Vita.
+// VitaTrader4: practice simulator and broker client (cTrader, OANDA) for the PS Vita.
 // Drawn with the Astro UI kit (third_party/astro), the same kit VitaStream
 // uses. Input arrives as SCE_CTRL bits so the logic below is the same on the
 // Vita, on the desktop preview and in host tests.
@@ -26,6 +26,8 @@ extern "C" {
 #include <psp2/system_param.h>
 #endif
 #include "VitaMT4Engine/https.hpp"
+#include "VitaMT4Engine/ctbroker.hpp"
+#include "VitaMT4Engine/ctrader.hpp"
 #include <cstdarg>
 #include <cstring>
 #include <cstdio>
@@ -65,6 +67,8 @@ std::string brokerNote; // last command's outcome, kept for the ticket
 std::string oandaId;    // trade or order being managed
 bool oandaPending = false;
 bool online() { return broker && bv.state == vt::Broker::State::Online; }
+// The signed-in broker and account kind, e.g. "IC Markets cTrader demo".
+const char *venue() { return bv.venue.empty() ? "your broker" : bv.venue.c_str(); }
 // Sim prices, or OANDA's while signed in. 0 when OANDA has none yet.
 int bidOf(int s) { return online() ? int(bv.quotes[s].bid) : e.market[s].bid; }
 int askOf(int s) { return online() ? int(bv.quotes[s].ask) : e.market[s].ask(); }
@@ -78,9 +82,10 @@ void applyTheme() {
   as_theme_set(contrast ? AS_MODE_OLED : AS_MODE_DUSK, AS_ACCENT_SKY);
 }
 const char *fmt(const char *f, ...) {
-  static char ring[8][192];
+  // Enough slots for every string one screen formats (a page of rows needs ~20).
+  static char ring[64][192];
   static int k = 0;
-  char *s = ring[k++ & 7];
+  char *s = ring[k++ & 63];
   va_list a;
   va_start(a, f);
   vsnprintf(s, sizeof ring[0], f, a);
@@ -112,8 +117,14 @@ const char *money(long long cents, const char *currency = "USD") {
 const char *signedMoney(long long cents, const char *currency = "USD") {
   return cents > 0 ? fmt("+%s", money(cents, currency)) : money(cents, currency);
 }
-const char *pairName(int s) { return fmt("%.3s/%.3s", names[s], names[s] + 3); }
-const char *px5(long long p) { return p > 0 ? fmt("%.5f", p / 1e5) : "\xe2\x80\x94"; }
+const char *pairName(int s) { return s >= 0 && s < symbolCount ? specs[s].label : "?"; }
+// A price in the symbol's points as text with its own decimals.
+const char *px(int s, long long p) {
+  if (p <= 0 || s < 0 || s >= symbolCount)
+    return "\xe2\x80\x94";
+  int d = specs[s].digits;
+  return fmt("%.*f", d, p / double(pow10(d)));
+}
 const char *currency() { return online() && !bv.account.currency.empty() ? bv.account.currency.c_str() : "USD"; }
 
 // Header: tabs, source badge, clock and battery. Body titles sit below it.
@@ -121,16 +132,16 @@ void header() {
   AsRect top = as_frame_top();
   int t = as_tabs(as_id("tabs"), as_rect(top.x, top.y, 700, top.h), tabs, tabCount, page);
   extern void go(int p);
-  extern bool btOpen, eaConfirm;
+  extern bool btOpen, eaConfirm, watchOpen;
   if (t >= 0 && !quitting && !confirm && !bulk && !summary && !drawing && textField < 0 && !btOpen &&
-      !eaConfirm)
+      !eaConfirm && !watchOpen)
     go(t);
   extern bool eaActive();
   const char *badge = eaActive() ? "EA ON"
                       : !broker || bv.state == vt::Broker::State::Off ? "SIM"
-                      : online() ? (bv.live ? "LIVE \xc2\xb7 VIEW" : "OANDA")
+                      : online() ? (bv.live ? "LIVE \xc2\xb7 VIEW" : "DEMO")
                       : bv.state == vt::Broker::State::Refused ? "REFUSED"
-                                                               : "OANDA \xe2\x80\xa6";
+                                                               : "BROKER \xe2\x80\xa6";
   as_badge(as_right(top) - 100, as_cy(top), badge, online() || eaActive(), AS_AL_RIGHT);
   as_status(as_right(top), as_cy(top));
 }
@@ -157,7 +168,8 @@ void dot(float x, float cy, AsColor c) { as_circle(x + 5, cy, 5, c); }
 
 // ------------------------------------------------------------------ logic
 bool checkpoint() {
-  saveError = !storage::save(basePath, e, {sym, frame, zoom, style, indicator, contrast});
+  extern unsigned watchMask;
+  saveError = !storage::save(basePath, e, {sym, frame, zoom, style, indicator, contrast, watchMask});
   return !saveError;
 }
 void go(int p) {
@@ -192,15 +204,19 @@ std::vector<Line> oandaLines() {
     }
   return out;
 }
-int unitsToLots(long long units) { // in 0.01 lots, at least 1
-  long long l = (units < 0 ? -units : units) / 1000;
+// Units of the base (currency, ounces, contracts) for hundredths of a lot.
+long long unitsOf(int symbol, long long size) { return size * specs[symbol].lotUnits / 100; }
+int unitsToLots(long long units, int symbol) { // in 0.01 lots, at least 1
+  units = units * 100 / specs[symbol >= 0 && symbol < symbolCount ? symbol : 0].lotUnits;
+  long long l = units < 0 ? -units : units;
   return int(l < 1 ? 1 : l > 100 ? 100 : l);
 }
-// Converts the ticket into an OANDA order. Points are 1e-5.
+// Converts the ticket into a broker order. Prices are in the symbol's points.
 vt::oanda::NewOrder oandaOrder(const Order &o) {
   vt::oanda::NewOrder n;
   n.symbol = o.symbol;
-  n.units = 1000LL * o.size * o.sign();
+  n.units = unitsOf(o.symbol, o.size) * o.sign();
+  n.size = o.size;
   n.type = !o.pending() ? n.Market : o.type >= 4 ? n.Stop : n.Limit;
   long long ask = askOf(o.symbol), bid = bidOf(o.symbol);
   long long entry = o.buy() ? ask : bid;
@@ -224,7 +240,7 @@ bool send(const vt::Broker::Command &c) {
     notice = kept.c_str();
     return false;
   }
-  notice = "Sent to OANDA\xe2\x80\xa6";
+  notice = "Sent to the broker\xe2\x80\xa6";
   return true;
 }
 
@@ -247,7 +263,7 @@ void chart() {
   as_card(card);
   if (v.size() < 2) {
     as_empty(card, as_icon_clock, "Loading prices",
-             "OANDA candles arrive in a moment.", AS_NO_BTN, nullptr);
+             "Candles from your broker arrive in a moment.", AS_NO_BTN, nullptr);
     title(pairName(sym), fmt("%s", periods[frame]));
     return;
   }
@@ -271,11 +287,11 @@ void chart() {
   title(pairName(sym), fmt("%s  \xc2\xb7  %s  \xc2\xb7  %s%s", periods[frame],
                        style == 0 ? "Candles" : style == 1 ? "Line" : "Bars",
                        studies[indicator], offset ? fmt("  \xc2\xb7  %d bars back", offset) : ""));
-  text(AS_T_HEADING, body.x + 160, body.y, T->text, AS_AL_LEFT, fmt("%.5f", v[end - 1].c / 1e5));
+  text(AS_T_HEADING, body.x + 160, body.y, T->text, AS_AL_LEFT, px(sym, v[end - 1].c));
   for (int j = 0; j <= 4; j++) {
     int p = lo + (hi - lo) * j / 4;
     as_fill(as_rect(X0, y(p), W, 1), 0, T->hairline);
-    text(AS_T_TINY, X0 + W + 8, y(p) - 10, T->text3, AS_AL_LEFT, fmt("%.5f", p / 1e5));
+    text(AS_T_TINY, X0 + W + 8, y(p) - 10, T->text3, AS_AL_LEFT, px(sym, p));
   }
   float dx = W / count;
   for (int i = start; i < end; i++) {
@@ -393,7 +409,7 @@ void chart() {
     barNo = first + min(count - 1, int(cx / dx));
     as_fill(as_rect(X0 + cx, Y0, 1, height), 0, T->text);
     as_fill(as_rect(X0, Y0 + cy, W, 1), 0, T->text);
-    text(AS_T_TINY, X0 + W + 8, Y0 + cy - 10, T->text, AS_AL_LEFT, fmt("%.5f", price / 1e5));
+    text(AS_T_TINY, X0 + W + 8, Y0 + cy - 10, T->text, AS_AL_LEFT, px(sym, price));
   }
   auto draw = [&](const Mark &mark, AsColor c) {
     float x1 = X0 + (mark.a - first + .5f) * dx, x2 = X0 + (mark.b - first + .5f) * dx;
@@ -436,45 +452,118 @@ void chart() {
 
 // ------------------------------------------------------------------ pages
 int lastBid[symbolCount], tickDir[symbolCount];
+unsigned watchMask = storage::Settings::allSymbols;
+bool watchOpen = false;
+int watchField = 0;
+std::vector<int> watched() {
+  std::vector<int> out;
+  for (int i = 0; i < symbolCount; i++)
+    if (watchMask & (1u << i))
+      out.push_back(i);
+  return out;
+}
+// Keeps the selected symbol on the watchlist.
+void keepWatched() {
+  if (!(watchMask & storage::Settings::allSymbols))
+    watchMask = 1;
+  if (!(watchMask & (1u << sym)))
+    sym = watched().front();
+}
+void watchSheet() {
+  as_scrim(0.6f);
+  AsRect s = as_sheet(as_rect(100, 40, 760, 456), 1.f, true);
+  text(AS_T_TITLE, s.x, s.y - 4, as_theme()->text, AS_AL_LEFT, "Instruments");
+  as_txt(AS_T_META, "Choose what Markets shows", as_right(s), s.y + 10, as_theme()->text2, AS_AL_RIGHT);
+  AsRowSpec rows[2][6]{};
+  for (int c = 0; c < 2; c++)
+    for (int r = 0; r < 6; r++) {
+      int i = c * 6 + r;
+      rows[c][r].label = pairName(i);
+      rows[c][r].acc = AS_ACC_TOGGLE;
+      rows[c][r].on = watchMask & (1u << i);
+    }
+  float half = (s.w - 24) / 2;
+  AsHit a, b;
+  as_group(as_id("watchL"), s.x, s.y + 40, half, rows[0], 6, watchField < 6 ? watchField : -1, &a);
+  as_group(as_id("watchR"), s.x + half + 24, s.y + 40, half, rows[1], 6,
+           watchField >= 6 ? watchField - 6 : -1, &b);
+  extern void input(unsigned key);
+  if (a.gesture == AS_G_TAP || b.gesture == AS_G_TAP) {
+    watchField = a.gesture == AS_G_TAP ? a.index : 6 + b.index;
+    input(SCE_CTRL_CROSS);
+  }
+  hints({{AS_UP, AS_DOWN, "Choose"}, {AS_LEFT, AS_RIGHT, "Column"}, {AS_CROSS, 0, "Show / hide"},
+         {AS_CIRCLE, 0, "Done"}});
+}
+void watchInput(unsigned key) {
+  int dx = !!(key & SCE_CTRL_RIGHT) - !!(key & SCE_CTRL_LEFT);
+  int dy = !!(key & SCE_CTRL_DOWN) - !!(key & SCE_CTRL_UP);
+  if (key & (SCE_CTRL_CIRCLE | SCE_CTRL_TRIANGLE)) {
+    watchOpen = false;
+    return;
+  }
+  watchField = (watchField + dy + symbolCount) % symbolCount;
+  if (dx)
+    watchField = (watchField + 6 * dx + symbolCount) % symbolCount;
+  if (key & SCE_CTRL_CROSS) {
+    unsigned bit = 1u << watchField;
+    if ((watchMask & bit) && watched().size() == 1)
+      notice = "Keep at least one instrument";
+    else
+      watchMask ^= bit;
+    keepWatched();
+  }
+}
 void markets() {
   const AsTheme *T = as_theme();
   AsRect body = as_frame_body();
-  title("Markets", online() ? fmt("OANDA %s  \xc2\xb7  %s", bv.live ? "fxTrade" : "fxPractice",
-                                  bv.account.id.c_str())
+  title("Markets", online() ? fmt("%s  \xc2\xb7  %s", venue(), bv.account.id.c_str())
                             : fmt("Practice simulator  \xc2\xb7  Day %d  %02d:%02d%s", e.t / 1440 + 1,
                                   e.t / 60 % 24, e.t % 60, paused ? "  \xc2\xb7  Paused" : ""));
   float lw = 560, gy = body.y + 48;
-  AsRowSpec rows[symbolCount]{};
-  for (int i = 0; i < symbolCount; i++) {
-    rows[i].label = pairName(i);
-    rows[i].selected = i == sym;
+  keepWatched();
+  auto list = watched();
+  int at = 0;
+  for (int k = 0; k < int(list.size()); k++)
+    if (list[k] == sym)
+      at = k;
+  const int per = 6;
+  int first = at / per * per, shown = min(per, int(list.size()) - first);
+  AsRowSpec rows[per]{};
+  for (int k = 0; k < shown; k++) {
+    rows[k].label = pairName(list[first + k]);
+    rows[k].selected = list[first + k] == sym;
   }
   AsHit hit;
-  as_group(as_id("markets"), body.x, gy, lw, rows, symbolCount, sym, &hit);
-  if (hit.gesture == AS_G_TAP && !quitting) {
-    sym = hit.index;
+  as_group(as_id("markets"), body.x, gy, lw, rows, shown, watchOpen ? -1 : at - first, &hit);
+  if (hit.gesture == AS_G_TAP && !quitting && !watchOpen) {
+    sym = list[first + hit.index];
     offset = 0;
     go(1);
   }
+  if (int(list.size()) > per)
+    as_page_dots(body.x + lw / 2, gy + as_group_h(rows, shown) + 14, (int(list.size()) + per - 1) / per,
+                 first / per);
   text(AS_T_TINY, body.x + 330, gy - 22, T->text3, AS_AL_RIGHT, "BID");
   text(AS_T_TINY, body.x + 450, gy - 22, T->text3, AS_AL_RIGHT, "ASK");
-  text(AS_T_TINY, body.x + lw - 16, gy - 22, T->text3, AS_AL_RIGHT, "SPREAD");
-  for (int i = 0; i < symbolCount; i++) {
+  text(AS_T_TINY, body.x + lw - 16, gy - 22, T->text3, AS_AL_RIGHT, "SPREAD PTS");
+  for (int k = 0; k < shown; k++) {
+    int i = list[first + k];
     int bid = bidOf(i), ask = askOf(i);
     if (bid != lastBid[i] && lastBid[i] && bid)
       tickDir[i] = bid > lastBid[i] ? 1 : -1;
     lastBid[i] = bid;
-    float cy = gy + AS_HALF + AS_H_ROW * i + AS_H_ROW / 2 - (i == sym ? 2 : 0);
+    float cy = gy + AS_HALF + AS_H_ROW * k + AS_H_ROW / 2 - (i == sym ? 2 : 0);
     float ty = as_text_center_y(cy, as_type(AS_T_BODY)->px, as_type(AS_T_BODY)->weight);
     bool closed = online() && !bv.quotes[i].tradeable;
     AsColor bc = closed ? T->text3 : tickDir[i] > 0 ? upColor() : tickDir[i] < 0 ? downColor() : T->text;
-    text(AS_T_BODY, body.x + 330, ty, bc, AS_AL_RIGHT, px5(bid));
-    text(AS_T_BODY, body.x + 450, ty, closed ? T->text3 : T->text, AS_AL_RIGHT, px5(ask));
+    text(AS_T_BODY, body.x + 330, ty, bc, AS_AL_RIGHT, px(i, bid));
+    text(AS_T_BODY, body.x + 450, ty, closed ? T->text3 : T->text, AS_AL_RIGHT, px(i, ask));
     text(AS_T_BODY, body.x + lw - 16, ty, T->text2, AS_AL_RIGHT,
-         bid && ask ? fmt("%.1f", (ask - bid) / 10.) : closed ? "closed" : "\xe2\x80\x94");
+         bid && ask ? fmt("%d", ask - bid) : closed ? "closed" : "\xe2\x80\x94");
   }
   // Account card.
-  AsRect card = as_rect(body.x + lw + 24, gy, body.w - lw - 24, as_group_h(rows, symbolCount));
+  AsRect card = as_rect(body.x + lw + 24, gy, body.w - lw - 24, AS_H_ROW * per + 2 * AS_HALF);
   as_card(card);
   AsRect in = as_inset(card, 20);
   long long balance, equity, used, free;
@@ -503,8 +592,14 @@ void markets() {
     text(AS_T_BODY, as_right(in), ly, l.c, AS_AL_RIGHT, l.v);
     ly += 32;
   }
-  hints({{AS_UP, AS_DOWN, "Select"}, {AS_CROSS, 0, "Chart"}, {AS_SQUARE, 0, "Trade"},
-         {AS_TRIANGLE, 0, online() ? "Refresh" : paused ? "Resume" : "Pause"}});
+  if (watchOpen)
+    watchSheet();
+  else if (online())
+    hints({{AS_UP, AS_DOWN, "Select"}, {AS_CROSS, 0, "Chart"}, {AS_SQUARE, 0, "Trade"},
+           {AS_TRIANGLE, 0, "Instruments"}});
+  else
+    hints({{AS_UP, AS_DOWN, "Select"}, {AS_CROSS, 0, "Chart"}, {AS_SQUARE, 0, "Trade"},
+           {AS_TRIANGLE, 0, "Instruments"}, {AS_SELECT, 0, paused ? "Resume" : "Pause"}});
 }
 
 void ticket() {
@@ -514,12 +609,12 @@ void ticket() {
   int id = manage ? draft.id : e.nextId;
   title(manage ? (draft.pending() ? "Pending order" : "Position") : "New order",
         fmt("%s  \xc2\xb7  %s  \xc2\xb7  %s", pairName(draft.symbol), types[draft.type],
-            manage && oanda ? fmt("OANDA #%s", oandaId.c_str())
-            : oanda         ? (bv.live ? "OANDA fxTrade, read only" : "OANDA fxPractice")
+            manage && oanda ? fmt("#%s", oandaId.c_str())
+            : oanda         ? (bv.live ? fmt("%s, read only", venue()) : venue())
                             : fmt("Practice #%d", id)));
   const char *fields[] = {"Order type", "Volume (lots)", "Entry gap (points)",
                           "Stop loss (points)", "Take profit (points)",
-                          oanda ? "Send to OANDA" : "Place practice order"};
+                          oanda ? "Send to broker" : "Place practice order"};
   const char *edits[] = {"Stop loss (points)", "Take profit (points)", "Save levels",
                          "Close volume (lots)", draft.pending() ? "Cancel order" : "Close position",
                          "Reverse position"};
@@ -573,14 +668,14 @@ void ticket() {
   } else
     entry = e.requested(draft);
   text(AS_T_META, in.x, in.y, T->text2, AS_AL_LEFT, manage ? "Entry" : "Expected entry");
-  text(AS_T_DISPLAY, in.x, in.y + 22, T->text, AS_AL_LEFT, px5(entry));
+  text(AS_T_DISPLAY, in.x, in.y + 22, T->text, AS_AL_LEFT, px(draft.symbol, entry));
   long long risk = e.toUsd(draft.symbol, 1LL * draft.sl * draft.size);
   struct {
     const char *k, *v;
     AsColor c;
   } lines[] = {
-      {"Stop loss", draft.sl ? px5(entry - draft.sign() * draft.sl) : "Off", downColor()},
-      {"Take profit", draft.tp ? px5(entry + draft.sign() * draft.tp) : "Off", upColor()},
+      {"Stop loss", draft.sl ? px(draft.symbol, entry - draft.sign() * draft.sl) : "Off", downColor()},
+      {"Take profit", draft.tp ? px(draft.symbol, entry + draft.sign() * draft.tp) : "Off", upColor()},
       {"Risk", draft.sl ? money(risk) : "\xe2\x80\x94", T->text},
       {"Reward : risk", draft.sl ? fmt("%.2f", double(draft.tp) / draft.sl) : "\xe2\x80\x94", T->text},
       {"Trailing stop", draft.trail ? fmt("%d pts", draft.trail) : "Off", T->text},
@@ -601,8 +696,8 @@ void ticket() {
                               (draft.pending() ? draft.size : qty) / 100., pairName(draft.symbol))
                         : "Close this position and open the same size the other way?")
         : fmt("%s %.2f lots of %s%s.", types[draft.type], draft.size / 100., pairName(draft.symbol),
-              oanda ? " on your OANDA fxPractice account" : " in the practice simulator");
-    AsDialog d{manage ? "Confirm" : oanda ? "Send this order to OANDA?" : "Place practice order?",
+              oanda ? fmt(" on %s", venue()) : " in the practice simulator");
+    AsDialog d{manage ? "Confirm" : oanda ? "Send this order?" : "Place practice order?",
                what, "Back", oanda ? "Send" : "Confirm", manage && field == 4, 1};
     int choice = as_dialog(as_id("confirm"), &d, 1.f);
     if (choice == 1)
@@ -628,9 +723,27 @@ void positions(bool hist) {
     lines = oandaLines();
   int n = oanda ? (hist ? int(bv.closed.size()) : int(lines.size()))
                 : (hist ? int(b.history.size()) : int(b.orders.size()));
-  title(hist ? "History" : "Positions",
-        n ? fmt("%d of %d  \xc2\xb7  %s", row + 1, n, oanda ? "OANDA" : "Practice simulator")
-          : oanda ? "OANDA" : "Practice simulator");
+  if (hist) {
+    // Overall profit and loss: every close since the practice account was
+    // reset, or the broker's recent closed trades.
+    long long overall = 0;
+    int wins = 0, count = 0;
+    if (oanda) {
+      for (auto &t : bv.closed)
+        overall += t.realized, wins += t.realized > 0, count++;
+    } else {
+      overall = b.realized;
+      for (auto &h : b.history)
+        if (!h.order.pending())
+          wins += h.cents > 0, count++;
+    }
+    title("History", fmt("%s  \xc2\xb7  %d trades  \xc2\xb7  %.0f%% won", oanda ? venue() : "since reset",
+                         count, count ? 100.0 * wins / count : 0.0));
+    text(AS_T_HEADING, body.x + 130, body.y, overall > 0 ? upColor() : overall < 0 ? downColor() : T->text2,
+         AS_AL_LEFT, fmt("Overall %s", signedMoney(overall, oanda ? currency() : "USD")));
+  } else
+    title("Positions", n ? fmt("%d of %d  \xc2\xb7  %s", row + 1, n, oanda ? venue() : "Practice simulator")
+                         : oanda ? venue() : "Practice simulator");
   if (!n) {
     as_empty(as_rect(body.x, body.y + 48, body.w, body.h - 48),
              hist ? as_icon_clock : as_icon_list, hist ? "No closed trades yet" : "No open positions",
@@ -650,22 +763,22 @@ void positions(bool hist) {
     int k = i - first;
     if (oanda && hist) {
       auto &t = bv.closed[i];
-      rows[k].label = fmt("%s %.2f %s", t.units >= 0 ? "Buy" : "Sell", unitsToLots(t.units) / 100.,
+      rows[k].label = fmt("%s %.2f %s", t.units >= 0 ? "Buy" : "Sell", unitsToLots(t.units, t.symbol) / 100.,
                           t.symbol >= 0 ? pairName(t.symbol) : t.instrument.c_str());
-      rows[k].detail = fmt("#%s  \xc2\xb7  %s \xe2\x86\x92 %s", t.id.c_str(), px5(t.price), px5(t.closePrice));
+      rows[k].detail = fmt("#%s  \xc2\xb7  %s \xe2\x86\x92 %s", t.id.c_str(), px(t.symbol, t.price), px(t.symbol, t.closePrice));
       pnlCents[k] = t.realized;
     } else if (oanda) {
       auto &l = lines[i];
-      rows[k].label = fmt("%s %.2f %s", types[l.type], unitsToLots(l.units) / 100., pairName(l.symbol));
+      rows[k].label = fmt("%s %.2f %s", types[l.type], unitsToLots(l.units, l.symbol) / 100., pairName(l.symbol));
       rows[k].detail = fmt("#%s  \xc2\xb7  %s %s  \xc2\xb7  SL %s  \xc2\xb7  TP %s", l.id.c_str(),
-                           l.pending ? "at" : "entry", px5(l.entry), px5(l.sl), px5(l.tp));
+                           l.pending ? "at" : "entry", px(l.symbol, l.entry), px(l.symbol, l.sl), px(l.symbol, l.tp));
       pnlCents[k] = l.pnl;
     } else {
       auto *f = hist ? &b.history[n - 1 - i] : nullptr;
       auto &o = hist ? f->order : b.orders[i];
       rows[k].label = fmt("%s %.2f %s", types[o.type], o.size / 100., pairName(o.symbol));
-      rows[k].detail = fmt("#%d  \xc2\xb7  %s %.5f  \xc2\xb7  %s", o.id, hist ? "closed" : "entry",
-                           o.entry / 1e5, hist ? f->reason : o.pending() ? "Queued" : "Open");
+      rows[k].detail = fmt("#%d  \xc2\xb7  %s %s  \xc2\xb7  %s", o.id, hist ? "closed" : "entry",
+                           px(o.symbol, o.entry), hist ? f->reason : o.pending() ? "Queued" : "Open");
       pnlCents[k] = hist ? f->cents : e.profit(o);
     }
     pnl[k] = signedMoney(pnlCents[k], currency());
@@ -695,16 +808,22 @@ void positions(bool hist) {
     hints({{AS_UP, AS_DOWN, "Browse"}, {AS_CROSS, 0, "Manage"}, {AS_TRIANGLE, 0, "Close several"}});
 }
 
+// Practice account choices: starting balance in dollars and leverage.
+const int startBalances[] = {5, 10, 25, 50, 100, 250, 500, 1000, 5000, 10000, 50000, 100000};
+const int leverages[] = {30, 100, 200, 500, 1000};
+constexpr int balanceCount = 12, leverageCount = 5;
+int balanceChoice = 9, leverageChoice = 1, acctField = 0;
+bool resetConfirm = false;
 void accountPage() {
   const AsTheme *T = as_theme();
   AsRect body = as_frame_body();
   title("Account", netStatus);
   float gy = body.y + 48, half = (body.w - 24) / 2;
-  // OANDA card.
+  // Broker card.
   AsRect card = as_rect(body.x, gy, half, 320);
   as_card(card);
   AsRect in = as_inset(card, 20);
-  text(AS_T_HEADING, in.x, in.y, T->text, AS_AL_LEFT, "OANDA");
+  text(AS_T_HEADING, in.x, in.y, T->text, AS_AL_LEFT, "Broker");
   auto st = broker ? bv.state : vt::Broker::State::Off;
   AsColor sc = st == vt::Broker::State::Online ? upColor()
                : st == vt::Broker::State::Refused ? downColor()
@@ -712,97 +831,112 @@ void accountPage() {
   dot(in.x, in.y + 50, sc);
   text(AS_T_LABEL, in.x + 18, in.y + 38, T->text, AS_AL_LEFT, vt::stateName(st));
   as_txt_wrap(AS_T_CALLOUT,
-              broker ? (bv.message.empty() ? "Sign in with an OANDA v20 API token." : bv.message.c_str())
+              broker ? (bv.message.empty() ? "Sign in to a cTrader or OANDA account." : bv.message.c_str())
                      : "Network is off in this build.",
               in.x, in.y + 70, in.w, T->text2, AS_AL_LEFT, 2);
   if (online()) {
     text(AS_T_META, in.x, in.y + 130, T->text2, AS_AL_LEFT,
-         fmt("%s  \xc2\xb7  %s", bv.live ? "fxTrade (live, read only)" : "fxPractice", bv.account.id.c_str()));
+         fmt("%s%s  \xc2\xb7  %s", venue(), bv.live ? " (read only)" : "", bv.account.id.c_str()));
     text(AS_T_DISPLAY, in.x, in.y + 156, T->text, AS_AL_LEFT, money(bv.account.nav, currency()));
     text(AS_T_META, in.x, in.y + 210, T->text2, AS_AL_LEFT,
          fmt("%d open  \xc2\xb7  %d pending", bv.account.openTrades, bv.account.pendingOrders));
   } else
     as_txt_wrap(AS_T_META,
-                "Practice accounts are free at oanda.com. Create a v20 API token under "
-                "Manage API Access, then copy it to ux0:data/VTRD00001/token.txt or type it in.",
-                in.x, in.y + 130, in.w, T->text3, AS_AL_LEFT, 4);
+                "cTrader (e.g. IC Markets): make an Open API app at openapi.ctrader.com and get a "
+                "token from its Playground. Put client_id, client_secret and access_token in "
+                "ux0:data/VTRD00001/token.txt, then import it.",
+                in.x, in.y + 130, in.w, T->text3, AS_AL_LEFT, 5);
   // Practice simulator.
   float x2 = body.x + half + 24;
   text(AS_T_HEADING, x2, gy - 32, T->text, AS_AL_LEFT, "Practice simulator");
-  AsRowSpec rows[3]{};
+  AsRowSpec rows[6]{};
   for (int i = 0; i < 2; i++) {
-    auto &a = e.books[i];
     rows[i].label = fmt("Practice %d", i + 1);
-    rows[i].detail = fmt("%s  \xc2\xb7  %d orders", money(e.equity(a)), int(a.orders.size()));
-    rows[i].acc = AS_ACC_CHECK;
-    rows[i].on = i == e.account;
+    rows[i].value = money(e.equity(e.books[i]));
+    rows[i].acc = AS_ACC_VALUE;
+    rows[i].selected = i == e.account;
   }
-  rows[2].label = "High contrast";
-  rows[2].acc = AS_ACC_TOGGLE;
-  rows[2].on = contrast;
+  rows[2] = {nullptr, "Starting balance", nullptr, money(100LL * startBalances[balanceChoice]), AS_ACC_CYCLE};
+  rows[3] = {nullptr, "Leverage", nullptr, fmt("1:%d", leverages[leverageChoice]), AS_ACC_CYCLE};
+  rows[4] = {nullptr, fmt("Reset Practice %d", e.account + 1), nullptr, nullptr, AS_ACC_CHEVRON};
+  rows[4].danger = true;
+  rows[5].label = "High contrast";
+  rows[5].acc = AS_ACC_TOGGLE;
+  rows[5].on = contrast;
   AsHit hit;
-  as_group(as_id("practice"), x2, gy, half, rows, 3, -1, &hit);
+  as_group(as_id("practice"), x2, gy, half, rows, 6, resetConfirm ? -1 : acctField, &hit);
   extern void input(unsigned key);
-  if (hit.gesture == AS_G_TAP) {
-    if (hit.index < 2 && hit.index != e.account)
-      input(SCE_CTRL_CROSS);
-    if (hit.index == 2)
-      input(SCE_CTRL_SQUARE);
+  if (hit.gesture == AS_G_TAP && !resetConfirm) {
+    acctField = hit.index;
+    input(SCE_CTRL_CROSS);
   }
-  as_txt_wrap(AS_T_META, "Simulated USD accounts  \xc2\xb7  1:100 leverage  \xc2\xb7  fixed spreads. Separate from OANDA.", x2, gy + as_group_h(rows, 3) + 16, half, T->text3,
-              AS_AL_LEFT, 3);
-  hints({{AS_TRIANGLE, 0, "OANDA sign-in"}, {AS_CROSS, 0, "Switch practice"},
-         {AS_SQUARE, 0, "Contrast"}});
+  if (resetConfirm) {
+    AsDialog d{fmt("Reset Practice %d?", e.account + 1),
+               fmt("Its orders and history are cleared and it starts again with %s at 1:%d leverage.",
+                   money(100LL * startBalances[balanceChoice]), leverages[leverageChoice]),
+               "Back", "Reset", true, 0};
+    int c = as_dialog(as_id("reset"), &d, 1.f);
+    if (c == 1)
+      input(SCE_CTRL_CROSS);
+    else if (c == 0)
+      input(SCE_CTRL_CIRCLE);
+    hints({{AS_CROSS, 0, "Reset"}, {AS_CIRCLE, 0, "Back"}});
+    return;
+  }
+  hints({{AS_UP, AS_DOWN, "Field"}, {AS_LEFT, AS_RIGHT, "Change"}, {AS_CROSS, 0, "Select"},
+         {AS_TRIANGLE, 0, "Broker sign-in"}, {AS_SQUARE, 0, "Contrast"}});
 }
 
 void credentialPage() {
   const AsTheme *T = as_theme();
   AsRect body = as_frame_body();
   bool active = broker && bv.state != vt::Broker::State::Off;
-  title("OANDA sign-in", cred.unlocked ? "Vault unlocked" : cred.stored ? "Saved, locked" : "Nothing saved");
+  bool ct = cred.ctrader;
+  title("Broker sign-in", cred.work != creds::Screen::Idle ? "Working\xe2\x80\xa6"
+                          : cred.unlocked                 ? "Vault unlocked"
+                          : cred.stored                   ? "Saved, locked"
+                                                          : "Nothing saved");
   float gy = body.y + 48, half = (body.w - 24) / 2;
-  AsRowSpec left[5]{}, right[4]{};
-  left[0] = {nullptr, "Environment", nullptr, cred.live ? "fxTrade (live)" : "fxPractice", AS_ACC_CYCLE};
-  left[1] = {nullptr, "Account ID", nullptr,
-             cred.account.empty() ? "First on token" : cred.account.c_str(), AS_ACC_VALUE};
-  left[2] = {nullptr, "API token", nullptr, cred.token.empty() ? "Not set" : "Set (hidden)", AS_ACC_VALUE};
-  left[3] = {nullptr, "Import token file", nullptr, nullptr, AS_ACC_CHEVRON};
-  left[4] = {nullptr, "Passphrase", nullptr, cred.passphrase.empty() ? "Not set" : "Set (hidden)",
+  auto hidden = [](bool set) { return set ? "Set (hidden)" : "Not set"; };
+  AsRowSpec left[6]{}, right[6]{};
+  left[0] = {nullptr, "Broker", nullptr, ct ? "cTrader" : "OANDA", AS_ACC_CYCLE};
+  left[1] = {nullptr, "Environment", nullptr, cred.live ? "Live (read only)" : "Demo", AS_ACC_CYCLE};
+  left[2] = {nullptr, "Account number", nullptr, cred.account.empty() ? "First on token" : cred.account.c_str(),
              AS_ACC_VALUE};
-  right[0] = {nullptr, active ? "Sign out" : "Sign in", nullptr, nullptr, AS_ACC_CHEVRON};
-  right[0].selected = !active;
-  right[1] = {nullptr, "Save to vault", nullptr, nullptr, AS_ACC_CHEVRON};
-  right[2] = {nullptr, "Unlock vault", nullptr, nullptr, AS_ACC_CHEVRON};
-  right[3] = {nullptr, cred.confirmForget ? "Press \xe2\x9c\x95 again to erase" : "Forget saved sign-in",
+  left[3] = {nullptr, "Client ID", nullptr, ct ? hidden(!cred.clientId.empty()) : "Not used", AS_ACC_VALUE};
+  left[4] = {nullptr, "Client secret", nullptr, ct ? hidden(!cred.clientSecret.empty()) : "Not used", AS_ACC_VALUE};
+  left[3].disabled = left[4].disabled = !ct;
+  left[5] = {nullptr, ct ? "Access token" : "API token", nullptr, hidden(!cred.token.empty()), AS_ACC_VALUE};
+  right[0] = {nullptr, "Import sign-in file", nullptr, nullptr, AS_ACC_CHEVRON};
+  right[1] = {nullptr, "Passphrase", nullptr, hidden(!cred.passphrase.empty()), AS_ACC_VALUE};
+  right[2] = {nullptr, active ? "Sign out" : "Sign in", nullptr, nullptr, AS_ACC_CHEVRON};
+  right[2].selected = !active;
+  right[3] = {nullptr, "Save to vault", nullptr, nullptr, AS_ACC_CHEVRON};
+  right[4] = {nullptr, "Unlock vault", nullptr, nullptr, AS_ACC_CHEVRON};
+  right[5] = {nullptr, cred.confirmForget ? "Press \xe2\x9c\x95 again to erase" : "Forget saved sign-in",
               nullptr, nullptr, AS_ACC_CHEVRON};
-  right[3].danger = true;
+  right[5].danger = true;
   bool busy = cred.work != creds::Screen::Idle || textField >= 0;
   AsHit a, b;
-  as_group(as_id("credL"), body.x, gy, half, left, 5, busy || cred.field > 4 ? -1 : cred.field, &a);
-  as_group(as_id("credR"), body.x + half + 24, gy, half, right, 4,
-           busy || cred.field < 5 ? -1 : cred.field - 5, &b);
+  as_group(as_id("credL"), body.x, gy, half, left, 6, busy || cred.field > 5 ? -1 : cred.field, &a);
+  as_group(as_id("credR"), body.x + half + 24, gy, half, right, 6, busy || cred.field < 6 ? -1 : cred.field - 6, &b);
   extern void input(unsigned key);
   if (!busy && (a.gesture == AS_G_TAP || b.gesture == AS_G_TAP)) {
-    cred.field = a.gesture == AS_G_TAP ? a.index : 5 + b.index;
+    cred.field = a.gesture == AS_G_TAP ? a.index : 6 + b.index;
     input(SCE_CTRL_CROSS);
   }
-  float my = gy + as_group_h(right, 4) + 16;
-  AsRect msg = as_rect(body.x + half + 24, my, half, as_bottom(body) - my);
-  if (cred.work != creds::Screen::Idle) {
-    as_spinner(msg.x + 12, msg.y + 12, 16, T->accent);
-    text(AS_T_CALLOUT, msg.x + 32, msg.y, T->text2, AS_AL_LEFT, "Working\xe2\x80\xa6");
-  } else
-    as_txt_wrap(AS_T_CALLOUT,
-                !cred.message.empty() ? cred.message.c_str()
-                : cred.live ? "Live accounts sign in read-only: this build sends orders to fxPractice only."
-                            : "The token and passphrase stay on this Vita, encrypted in the vault.",
-                msg.x, msg.y, msg.w, cred.message.empty() ? T->text3 : T->warning, AS_AL_LEFT, 3);
+  // Messages come up as toasts; a refused sign-in also shows here.
+  static std::string shown;
+  if (!cred.message.empty() && cred.message != shown)
+    as_toast_show(AS_TOAST_INFO, cred.message.c_str());
+  shown = cred.message;
+  (void)T;
   if (cred.confirmForget)
     hints({{AS_CROSS, 0, "Erase"}, {AS_CIRCLE, 0, "Cancel"}});
   else if (textField >= 0)
     hints({});
   else
-    hints({{AS_UP, AS_DOWN, "Field"}, {AS_LEFT, AS_RIGHT, "Column"}, {AS_CROSS, 0, "Edit / run"},
+    hints({{AS_UP, AS_DOWN, "Field"}, {AS_LEFT, AS_RIGHT, "Column / change"}, {AS_CROSS, 0, "Edit / run"},
            {AS_CIRCLE, 0, "Back"}});
 }
 
@@ -970,7 +1104,8 @@ struct OandaVenue : ea::Venue {
     c.kind = c.Order;
     long long entry = dir > 0 ? bv.quotes[st.symbol].ask : bv.quotes[st.symbol].bid;
     c.order.symbol = st.symbol;
-    c.order.units = 1000LL * st.size * dir;
+    c.order.units = unitsOf(st.symbol, st.size) * dir;
+    c.order.size = st.size;
     c.order.sl = entry - dir * st.stop;
     c.order.tp = entry + dir * st.target;
     static unsigned n = 0;
@@ -991,7 +1126,7 @@ ea::Report bt;
 ea::Settings btSettings;
 const int btSlip = 2; // points of slippage charged on entries and stop or time exits
 bool eaActive() { return bot.running || bot.closing; }
-ea::Venue &venue() { return botOnOanda ? (ea::Venue &)oandaVenue : simVenue; }
+ea::Venue &eaVenue() { return botOnOanda ? (ea::Venue &)oandaVenue : simVenue; }
 long long usdOf(int symbol, long long c) { return e.toUsd(symbol, c); }
 void runBacktest(const vector<Bar> &bars, int spread) {
   btSettings = bot.s;
@@ -1006,7 +1141,7 @@ void startBacktest() {
   if (online()) {
     broker->loadHistory(bot.s.symbol);
     btWaiting = true;
-    notice = "Loading 5,000 M1 bars from OANDA\xe2\x80\xa6";
+    notice = "Loading M1 history from the broker\xe2\x80\xa6";
   } else
     runBacktest(simVenue.closedBars(bot.s.symbol), e.market[bot.s.symbol].spread);
 }
@@ -1022,18 +1157,18 @@ void eaFrame() {
       auto &q = bv.quotes[bot.s.symbol];
       runBacktest(bars, q.bid && q.ask > q.bid ? int(q.ask - q.bid) : 14);
     } else
-      notice = "OANDA history unavailable; try again";
+      notice = "Broker history unavailable; try again";
   }
   if (!eaActive())
     return;
   if (botOnOanda && !online()) { // signed out or connection lost
     bot.running = bot.closing = false;
-    bot.status = "Stopped: OANDA disconnected";
-    as_toast_show(AS_TOAST_ERROR, "EA stopped: OANDA disconnected");
+    bot.status = "Stopped: broker disconnected";
+    as_toast_show(AS_TOAST_ERROR, "EA stopped: broker disconnected");
     return;
   }
   bool wasRunning = bot.running;
-  bot.tick(venue());
+  bot.tick(eaVenue());
   if (wasRunning && !bot.running)
     as_toast_show(AS_TOAST_ERROR, bot.status.c_str());
 }
@@ -1110,7 +1245,7 @@ void btSheet() {
   const char *verdict = bt.trades < 30
       ? "Too few trades to judge. Try more history or another strategy."
       : bt.net <= 0 ? "Loses money after costs on this data. Don't run it with these settings."
-                    : "Profitable on this data only. Past results don't predict live ones: run it on fxPractice first.";
+                    : "Profitable on this data only. Past results don't predict live ones: run it on a demo account first.";
   as_txt_fit(AS_T_CALLOUT, verdict, s.x, as_bottom(s) - 28, s.w,
              bt.trades >= 30 && bt.net > 0 ? T->text : T->warning, AS_AL_LEFT);
   hints({{AS_CIRCLE, 0, "Close"}});
@@ -1119,8 +1254,8 @@ void eaPage() {
   const AsTheme *T = as_theme();
   AsRect body = as_frame_body();
   bool oanda = eaActive() ? botOnOanda : online();
-  long long today = eaActive() ? venue().equity() - bot.limits.dayStartEquity : 0;
-  title("EA", fmt("%s  \xc2\xb7  %s%s", oanda ? "OANDA fxPractice" : "Practice simulator", bot.status.c_str(),
+  long long today = eaActive() ? eaVenue().equity() - bot.limits.dayStartEquity : 0;
+  title("EA", fmt("%s  \xc2\xb7  %s%s", oanda ? venue() : "Practice simulator", bot.status.c_str(),
                   eaActive() ? fmt("  \xc2\xb7  %d in / %d out  \xc2\xb7  today %s", bot.entries, bot.exits,
                                    signedMoney(today, oanda ? currency() : "USD"))
                              : ""));
@@ -1149,7 +1284,7 @@ void eaPage() {
              body.x + half + 24, my, half, T->text3, AS_AL_LEFT);
   if (eaConfirm) {
     AsDialog d{"Start the EA?",
-               online() ? "It opens and closes trades on your OANDA fxPractice account by itself until you stop it."
+               online() ? fmt("It opens and closes trades on %s by itself until you stop it.", venue())
                         : "It opens and closes trades in the practice simulator by itself until you stop it.",
                "Back", "Start", false, 1};
     int c = as_dialog(as_id("eastart"), &d, 1.f);
@@ -1183,10 +1318,10 @@ void eaInput(unsigned key) {
       eaConfirm = false;
       botOnOanda = online();
       if (botOnOanda && bv.live) {
-        notice = "Live trading is off in this build: use an fxPractice account";
+        notice = "Live trading is off in this build: use a demo account";
         return;
       }
-      bot.start(venue());
+      bot.start(eaVenue());
       notice = "EA started";
     }
     return;
@@ -1212,7 +1347,7 @@ void eaInput(unsigned key) {
     if (eaActive())
       bot.stop();
     else if (online() && bv.live)
-      notice = "Live trading is off in this build: use an fxPractice account";
+      notice = "Live trading is off in this build: use a demo account";
     else
       eaConfirm = true;
   }
@@ -1262,6 +1397,8 @@ void textEntered(const std::string &text, bool accepted) {
     creds::enter(cred, textField, text);
   textField = -1;
 }
+// The two broker sessions; main() sets them. Tests set `broker` directly.
+vt::Broker *oandaSession = nullptr, *ctraderSession = nullptr;
 void credentialInput(unsigned key) {
   if (cred.work != creds::Screen::Idle || textField >= 0)
     return;
@@ -1278,36 +1415,62 @@ void credentialInput(unsigned key) {
     cred.field = (cred.field + dy + creds::Count) % creds::Count;
     cred.confirmForget = false;
   }
-  if (dx && cred.field == creds::Environment)
+  bool x = key & SCE_CTRL_CROSS;
+  if ((dx || x) && cred.field == creds::Provider) {
+    cred.ctrader = !cred.ctrader;
+    return;
+  }
+  if ((dx || x) && cred.field == creds::Environment) {
     cred.live = !cred.live;
-  else if (dx)
-    cred.field = dx > 0 ? (cred.field < 5 ? min(cred.field + 5, int(creds::Count) - 1) : cred.field)
-                        : (cred.field >= 5 ? cred.field - 5 : cred.field);
-  if (!(key & SCE_CTRL_CROSS))
+    return;
+  }
+  if (dx)
+    cred.field = dx > 0 ? (cred.field < 6 ? cred.field + 6 : cred.field) : (cred.field >= 6 ? cred.field - 6 : cred.field);
+  if (!x)
     return;
   bool active = broker && bv.state != vt::Broker::State::Off;
   switch (cred.field) {
-  case creds::Environment:
-    cred.live = !cred.live;
+  case creds::ClientId:
+  case creds::ClientSecret:
+    if (!cred.ctrader) {
+      cred.message = "OANDA needs only the API token";
+      break;
+    }
+    beginText(cred.field);
     break;
   case creds::Import:
     cred.work = creds::Screen::Importing;
     cred.message.clear();
     break;
-  case creds::SignIn:
+  case creds::SignIn: {
     if (active) {
       broker->signOut();
-      cred.message = "Signed out of OANDA";
-    } else if (!broker)
-      cred.message = "Networking is not available in this build";
-    else if (auto p = creds::signInProblem(cred))
+      cred.message = "Signed out";
+      break;
+    }
+    vt::Broker *want = cred.ctrader ? ctraderSession : oandaSession;
+    if (want && want != broker) {
+      if (broker)
+        broker->signOut();
+      broker = want;
+      bvSeq = ~0ull; // read the new session's view
+    }
+    if (auto p = creds::signInProblem(cred))
       cred.message = p;
+    else if (!broker)
+      cred.message = "Networking is not available in this build";
     else {
-      broker->signIn(cred.live ? vt::oanda::Env::Live : vt::oanda::Env::Practice, cred.token,
-                     cred.account);
+      vt::Broker::Login login;
+      login.live = cred.live;
+      login.token = cred.token;
+      login.account = cred.account;
+      login.clientId = cred.clientId;
+      login.clientSecret = cred.clientSecret;
+      broker->signIn(login);
       cred.message = "Signing in\xe2\x80\xa6";
     }
     break;
+  }
   case creds::Save:
     cred.work = creds::Screen::Saving;
     cred.message.clear();
@@ -1347,13 +1510,13 @@ int checkAlerts() {
 }
 // Also raises a system notification so the alert is seen outside the app.
 void notify(int symbol) {
-  as_toast_show(AS_TOAST_INFO, fmt("Practice alert: %s at %.5f", pairName(symbol), e.market[symbol].bid / 1e5));
+  as_toast_show(AS_TOAST_INFO, fmt("Practice alert: %s at %s", pairName(symbol), px(symbol, e.market[symbol].bid)));
 #if defined(HOST_TEST) || defined(VT_DESKTOP)
   (void)symbol;
 #else
   char text[64];
-  snprintf(text, sizeof text, "VitaTrader4 practice alert: %s at %.5f", names[symbol],
-           e.market[symbol].bid / 1e5);
+  snprintf(text, sizeof text, "VitaTrader4 practice alert: %s at %s", pairName(symbol),
+           px(symbol, e.market[symbol].bid));
   SceWChar16 wide[64];
   int i = 0;
   for (; text[i] && i < 63; i++)
@@ -1371,17 +1534,20 @@ void oandaConfirm() {
     c.order = oandaOrder(draft);
   } else if (field == 2) {
     if (oandaPending) {
-      notice = "Edit a pending order's levels on the OANDA website";
+      notice = "Edit a pending order's levels in your broker's platform";
       return;
     }
     c.kind = C::Modify;
     c.id = oandaId;
+    c.order.symbol = draft.symbol;
     c.sl = draft.sl ? draft.entry - draft.sign() * draft.sl : 0;
     c.tp = draft.tp ? draft.entry + draft.sign() * draft.tp : 0;
   } else if (field == 4) {
     c.kind = oandaPending ? C::Cancel : C::Close;
     c.id = oandaId;
-    c.units = oandaPending || qty >= draft.size ? 0 : 1000LL * qty;
+    c.units = oandaPending || qty >= draft.size ? 0 : unitsOf(draft.symbol, qty);
+    c.order.symbol = draft.symbol;
+    c.order.size = oandaPending || qty >= draft.size ? 0 : qty;
   } else {
     notice = "Reverse is practice only";
     return;
@@ -1433,6 +1599,23 @@ void input(unsigned key) {
   }
   if (credOpen) {
     credentialInput(key);
+    return;
+  }
+  if (watchOpen && page == 0) {
+    watchInput(key);
+    return;
+  }
+  if (resetConfirm) {
+    if (x) {
+      e.reset(e.account, 100LL * startBalances[balanceChoice], leverages[leverageChoice]);
+      static char done[96];
+      snprintf(done, sizeof done, "Practice %d reset: %s at 1:%d", e.account + 1,
+               money(100LL * startBalances[balanceChoice]), leverages[leverageChoice]);
+      notice = done;
+      checkpoint();
+    }
+    if (x || (key & SCE_CTRL_CIRCLE))
+      resetConfirm = false;
     return;
   }
   if (page == 6 && (btOpen || eaConfirm || !(key & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SELECT)))) {
@@ -1529,6 +1712,10 @@ void input(unsigned key) {
     return;
   }
   if (key & SCE_CTRL_SELECT) {
+    if (page == 0 && !oanda) {
+      paused = !paused;
+      return;
+    }
     if (page == 1) {
       if (oanda)
         notice = "Drawings are for the practice chart. Sign out to use them.";
@@ -1548,7 +1735,13 @@ void input(unsigned key) {
   }
   if (page == 0) {
     if (dy) {
-      sym = (sym + dy + symbolCount) % symbolCount;
+      keepWatched();
+      auto list = watched();
+      int at = 0;
+      for (int k = 0; k < int(list.size()); k++)
+        if (list[k] == sym)
+          at = k;
+      sym = list[(at + dy + int(list.size())) % int(list.size())];
       offset = 0;
     }
     if (x)
@@ -1558,10 +1751,8 @@ void input(unsigned key) {
       draft.symbol = sym;
       go(2);
     } else if (key & SCE_CTRL_TRIANGLE) {
-      if (oanda)
-        broker->refreshHistory();
-      else
-        paused = !paused;
+      watchOpen = true;
+      watchField = sym;
     }
   } else if (page == 1) {
     if (x) {
@@ -1599,9 +1790,9 @@ void input(unsigned key) {
         draft.distance = clamp(draft.distance + 10 * dx, 20, 5000);
       if (field == 5 && x) {
         if (oanda && bv.live)
-          notice = "Live trading is off in this build: use an fxPractice account";
+          notice = "Live trading is off in this build: use a demo account";
         else if (oanda && !askOf(draft.symbol))
-          notice = "No OANDA price yet for this symbol";
+          notice = "No broker price yet for this symbol";
         else
           confirm = true;
       }
@@ -1637,7 +1828,7 @@ void input(unsigned key) {
         draft = Order{};
         draft.symbol = l.symbol;
         draft.type = l.type;
-        draft.size = unitsToLots(l.units);
+        draft.size = unitsToLots(l.units, l.symbol);
         draft.entry = int(l.entry);
         draft.sl = l.sl ? int(std::llabs(l.entry - l.sl)) : 0;
         draft.tp = l.tp ? int(std::llabs(l.tp - l.entry)) : 0;
@@ -1647,11 +1838,20 @@ void input(unsigned key) {
         draft = b.orders[row];
       qty = draft.size;
     }
-  } else if (x)
-    e.account = 1 - e.account;
-  else if (key & SCE_CTRL_SQUARE) {
+  } else if (key & SCE_CTRL_SQUARE || (x && acctField == 5)) {
     contrast = 1 - contrast;
     applyTheme();
+  } else if (dy || dx || x) {
+    acctField = (acctField + dy + 6) % 6;
+    int step = dx ? dx : x ? 1 : 0;
+    if (acctField == 2 && step)
+      balanceChoice = (balanceChoice + step + balanceCount) % balanceCount;
+    else if (acctField == 3 && step)
+      leverageChoice = (leverageChoice + step + leverageCount) % leverageCount;
+    else if (x && acctField < 2)
+      e.account = acctField;
+    else if (x && acctField == 4)
+      resetConfirm = true;
   } else if (key & SCE_CTRL_TRIANGLE) {
     credOpen = true;
     cred.field = 0;
@@ -1688,16 +1888,18 @@ void syncBroker() {
 #if defined(HOST_TEST) || defined(VT_DESKTOP)
 void beginText(int field) { textField = field; }
 #else
-SceWChar16 imeTitle[64], imeInitial[260], imeBuffer[260];
+SceWChar16 imeTitle[64], imeInitial[520], imeBuffer[520];
 void beginText(int field) {
-  bool secret = field == creds::Token || field == creds::Passphrase;
+  bool secret = field == creds::Token || field == creds::Passphrase || field == creds::ClientSecret;
   const char *title = creds::fieldNames[field];
   int i = 0;
   for (; title[i] && i < 63; i++)
     imeTitle[i] = SceWChar16(title[i]);
   imeTitle[i] = 0;
-  const std::string &init = field == creds::Account ? cred.account : std::string();
-  for (i = 0; i < int(init.size()) && i < 259; i++)
+  const std::string &init = field == creds::Account    ? cred.account
+                            : field == creds::ClientId ? cred.clientId
+                                                       : std::string();
+  for (i = 0; i < int(init.size()) && i < 519; i++)
     imeInitial[i] = SceWChar16((unsigned char)init[i]);
   imeInitial[i] = 0;
   memset(imeBuffer, 0, sizeof imeBuffer);
@@ -1709,7 +1911,7 @@ void beginText(int field) {
   param.dialogMode = SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL;
   param.textBoxMode = secret ? SCE_IME_DIALOG_TEXTBOX_MODE_PASSWORD : SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR;
   param.title = imeTitle;
-  param.maxTextLength = field == creds::Account ? 32 : field == creds::Token ? 256 : 128;
+  param.maxTextLength = field == creds::Account ? 32 : field == creds::Token ? 512 : field == creds::ClientSecret ? 256 : 128;
   param.initialText = imeInitial;
   param.inputTextBuffer = imeBuffer;
   if (sceImeDialogInit(&param) >= 0)
@@ -1724,7 +1926,7 @@ void pollText() {
   SceImeDialogResult result{};
   sceImeDialogGetResult(&result);
   std::string text;
-  for (int i = 0; i < 259 && imeBuffer[i]; i++) {
+  for (int i = 0; i < 519 && imeBuffer[i]; i++) {
     unsigned c = imeBuffer[i];
     if (c >= 0xd800 && c < 0xdc00 && imeBuffer[i + 1] >= 0xdc00 && imeBuffer[i + 1] < 0xe000)
       c = 0x10000 + ((c - 0xd800) << 10) + (imeBuffer[++i] - 0xdc00);
@@ -1871,7 +2073,7 @@ int main(int argc, char **argv) {
   const char *ca = getenv("VT_CA") ? getenv("VT_CA") : "/usr/local/etc/ca-certificates/cert.pem";
   auto linkUp = [] { return true; };
 #endif
-  vt::Broker oanda(
+  vt::OandaBroker oanda(
       [ca](vt::oanda::Env env, const vt::Secret &token) -> std::unique_ptr<vt::oanda::Transport> {
         auto t = std::make_unique<vt::CurlTransport>(vt::oanda::restHost(env), token, ca);
         if (!t->ready())
@@ -1879,12 +2081,22 @@ int main(int argc, char **argv) {
         return t;
       },
       monoMs, linkUp, random32);
-  broker = &oanda;
-  bool threaded = oanda.start();
+  vt::CtraderBroker ctrader(
+      [ca](bool live) -> std::unique_ptr<vt::Socket> {
+        auto s = std::make_unique<vt::WsJson>();
+        if (!s->open(vt::ctrader::host(live), ca))
+          return nullptr;
+        return s;
+      },
+      monoMs, linkUp, random32);
+  oandaSession = &oanda;
+  ctraderSession = &ctrader;
+  broker = &ctrader; // cTrader first: OANDA doesn't take every country
+  bool threaded = oanda.start() && ctrader.start();
   storage::Settings prefs{};
   if (storage::load(basePath, e, prefs)) {
     sym = prefs.sym, frame = prefs.frame, zoom = prefs.zoom, style = prefs.style,
-    indicator = prefs.indicator, contrast = prefs.contrast;
+    indicator = prefs.indicator, contrast = prefs.contrast, watchMask = prefs.watch;
   } else
     for (int j = 0; j < 345600; j++)
       e.advance();
@@ -1913,6 +2125,26 @@ int main(int argc, char **argv) {
       go(6);
     if (n == 10)
       startBacktest();
+    if (n == 11) { // the instruments sheet
+      go(0);
+      watchOpen = true;
+      watchMask = 0b110000000111;
+    }
+    if (n == 12) { // History after a few practice trades
+      go(4);
+      for (int k = 0; k < 6; k++) {
+        Order o;
+        o.symbol = k % 3 == 2 ? 10 : 0, o.type = k % 2, o.sl = o.tp = 0;
+        e.place(o);
+        for (int m = 0; m < 40; m++)
+          e.advance();
+        e.closeAll();
+      }
+    }
+    if (n == 13) { // markets with gold and the Nasdaq on the first page
+      go(0);
+      watchMask = 0b110000000111;
+    }
   }
 #endif
   int frames = 0;
@@ -1930,7 +2162,7 @@ int main(int argc, char **argv) {
     pollText();
 #endif
     if (!threaded)
-      oanda.step();
+      oanda.step(), ctrader.step();
     syncBroker();
     unsigned key = keysFromAstro();
     if (shot)
@@ -1948,6 +2180,7 @@ int main(int argc, char **argv) {
       creds::perform(cred, credEnv, monoMs());
   }
   oanda.stop();
+  ctrader.stop();
   broker = nullptr;
 #if !defined(VT_DESKTOP)
   net.shutdown();

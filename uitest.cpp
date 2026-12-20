@@ -95,7 +95,7 @@ int main() {
   applyTheme();
   for (int i = 0; i < 20000; i++)
     e.advance();
-  vt::Broker b([](vt::oanda::Env, const vt::Secret &) { return std::make_unique<Fake>(); },
+  vt::OandaBroker b([](vt::oanda::Env, const vt::Secret &) { return std::make_unique<Fake>(); },
                [] { return clockMs; }, [] { return true; }, [] { return 0x80000000u; });
   broker = &b;
   credEnv = {"uitest-vault.bin", "uitest-token.txt", {9, 9, 9}, [](std::uint8_t *o, std::size_t n) {
@@ -113,6 +113,7 @@ int main() {
   go(5);
   input(SCE_CTRL_TRIANGLE);
   assert(credOpen);
+  cred.ctrader = false; // this test signs in to OANDA
   cred.field = creds::Import;
   input(SCE_CTRL_CROSS);
   assert(cred.work == creds::Screen::Importing);
@@ -389,6 +390,65 @@ int main() {
     eaFrame();
   assert(!eaActive() && simVenue.positions(bot.s.symbol).empty() &&
          bot.status == "Stopped by kill switch");
+  // Watchlist: hide all but EURUSD, Gold and the Nasdaq; Markets moves only through those.
+  go(0);
+  sym = 0;
+  watchMask = storage::Settings::allSymbols;
+  input(SCE_CTRL_TRIANGLE);
+  assert(watchOpen && watchField == 0);
+  for (int i = 1; i < symbolCount; i++) {
+    input(SCE_CTRL_DOWN);
+    if (i != 10 && i != 11)
+      input(SCE_CTRL_CROSS);
+  }
+  screen();
+  assert(watched() == std::vector<int>({0, 10, 11}));
+  input(SCE_CTRL_CIRCLE);
+  assert(!watchOpen);
+  input(SCE_CTRL_DOWN);
+  assert(sym == 10);
+  input(SCE_CTRL_DOWN);
+  assert(sym == 11);
+  input(SCE_CTRL_DOWN);
+  assert(sym == 0);
+  screen();
+  // The last one can't be hidden.
+  watchMask = 1;
+  input(SCE_CTRL_TRIANGLE);
+  watchField = 0;
+  input(SCE_CTRL_CROSS);
+  assert(watchMask == 1 && *notice);
+  input(SCE_CTRL_CIRCLE);
+  watchMask = storage::Settings::allSymbols;
+  // Reset Practice 1 to $5 at 1:500 from the Account page, then trade 0.01 lot.
+  go(5);
+  acctField = 0;
+  input(SCE_CTRL_CROSS);
+  assert(e.account == 0);
+  input(SCE_CTRL_DOWN);
+  input(SCE_CTRL_DOWN);
+  assert(acctField == 2);
+  while (startBalances[balanceChoice] != 5)
+    input(SCE_CTRL_RIGHT);
+  input(SCE_CTRL_DOWN);
+  while (leverages[leverageChoice] != 500)
+    input(SCE_CTRL_LEFT);
+  input(SCE_CTRL_DOWN);
+  input(SCE_CTRL_CROSS);
+  assert(resetConfirm);
+  screen();
+  input(SCE_CTRL_CROSS);
+  assert(!resetConfirm && e.book().balance == 500 && e.book().leverage == 500 && e.book().orders.empty());
+  Order tiny;
+  tiny.size = 1, tiny.sl = 0, tiny.tp = 0;
+  assert(e.place(tiny));
+  for (int k = 0; k < 30; k++)
+    e.advance();
+  e.closeAll();
+  // History shows the overall P/L since the reset.
+  go(4);
+  screen();
+  assert(e.book().realized == e.book().balance - 500);
   broker = nullptr;
   remove(credEnv.path.c_str());
 }

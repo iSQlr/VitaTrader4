@@ -14,6 +14,8 @@ int main() {
   Env env{"credtest.bin", "credtest-token.txt", {9, 8, 7, 6}, rng, 10000};
   remove(env.path.c_str());
   Screen s;
+  assert(s.ctrader);
+  s.ctrader = false; // this part signs in to OANDA
   // Field validation.
   assert(!enter(s, Account, "101-abc") && s.account.empty() && !s.message.empty());
   assert(enter(s, Account, "") && s.account.empty()); // blank: first account on the token
@@ -76,7 +78,41 @@ int main() {
   assert(imp.token.reveal() == token && !std::fopen(env.tokenPath.c_str(), "rb"));
   imp.work = Screen::Importing;
   perform(imp, env, 0);
-  assert(has(imp.message, "No token file") && imp.token.reveal() == token);
+  assert(has(imp.message, "No sign-in file") && imp.token.reveal() == token);
+  // cTrader: the app's ID and secret are needed, and a key=value file fills everything.
+  Screen ct;
+  ct.token = vt::Secret(token);
+  assert(has(signInProblem(ct), "client ID"));
+  {
+    FILE *f = std::fopen(env.tokenPath.c_str(), "wb");
+    std::fprintf(f, "# from openapi.ctrader.com\r\nclient_id = 12345_AbCdEf\nCLIENT_SECRET=Sec-ret_123\n"
+                    "access_token=%s\naccount=5123456\nenvironment=demo\nbroker=ctrader\nnonsense\n",
+                 token.c_str());
+    std::fclose(f);
+  }
+  ct = Screen{};
+  ct.work = Screen::Importing;
+  perform(ct, env, 0);
+  assert(ct.clientId == "12345_AbCdEf" && ct.clientSecret.reveal() == "Sec-ret_123" &&
+         ct.token.reveal() == token && ct.account == "5123456" && ct.ctrader && !ct.live);
+  assert(has(ct.message, "Imported 6") && !std::fopen(env.tokenPath.c_str(), "rb"));
+  assert(signInProblem(ct) == nullptr);
+  // Saved and unlocked again: everything comes back, nothing readable on disk.
+  ct.passphrase = vt::Secret("another passphrase");
+  ct.live = true;
+  ct.work = Screen::Saving;
+  perform(ct, env, 0);
+  assert(ct.stored);
+  auto sealed = vt::vault::load(env.path);
+  std::string disk(sealed->begin(), sealed->end());
+  assert(!has(disk, "Sec-ret") && !has(disk, "12345_AbCdEf") && !has(disk, "5123456"));
+  Screen back;
+  back.passphrase = vt::Secret("another passphrase");
+  back.work = Screen::Unlocking;
+  perform(back, env, 0);
+  assert(back.unlocked && back.ctrader && back.live && back.account == "5123456" &&
+         back.clientId == "12345_AbCdEf" && back.clientSecret.reveal() == "Sec-ret_123" &&
+         back.token.reveal() == token);
   // Forget erases the file and the in-memory copy.
   forget(fresh, env.path);
   assert(!vt::vault::load(env.path) && fresh.token.empty() && fresh.account.empty() &&
